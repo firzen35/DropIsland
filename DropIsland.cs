@@ -29,6 +29,13 @@ using Microsoft.Win32;
 
 namespace DropIsland
 {
+    static class L
+    {
+        public static string Current = "en";
+        public static bool IsVi { get { return Current == "vi"; } }
+        public static string T(string en, string vi) { return Current == "vi" ? vi : en; }
+    }
+
     enum ConnState { Online, Unstable, Offline }
 
     class Config
@@ -40,6 +47,7 @@ namespace DropIsland
         public bool AlwaysOnTop = true;
         public bool Locked = false;
         public int X = -1, Y = 8;
+        public string Language = "en";       // "en" (default) | "vi"
         public string Style = "blackhole";   // "blackhole" | "storm"
         public string Scale = "medium";      // "small" (72) | "medium" (96) | "large" (120) | "xlarge" (144)
         public bool HasStyleKey = false;
@@ -62,6 +70,14 @@ namespace DropIsland
         public Dictionary<string, string> Aliases = new Dictionary<string, string>();     // alias.<id>=<ten hien thi rieng>
 
         public static string FilePath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.txt"); } }
+
+        public static string NormalizeLanguage(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "en";
+            s = s.Trim().ToLowerInvariant();
+            if (s == "vi" || s == "vietnamese" || s == "tiengviet" || s == "tieng-viet") return "vi";
+            return "en";
+        }
 
         public static string NormalizeStyle(string s)
         {
@@ -147,6 +163,7 @@ namespace DropIsland
                         else if (k == "locked") c.Locked = v == "1";
                         else if (k == "x") int.TryParse(v, out c.X);
                         else if (k == "y") int.TryParse(v, out c.Y);
+                        else if (k == "language") c.Language = NormalizeLanguage(v);
                         else if (k == "style") { c.Style = NormalizeStyle(v); c.HasStyleKey = true; }
                         else if (k == "scale") { c.Scale = NormalizeScale(v); c.HasScaleKey = true; }
                         else if (k == "baseSize") int.TryParse(v, out c.SavedBaseSize);
@@ -195,6 +212,7 @@ namespace DropIsland
                 sb.AppendLine("locked=" + (Locked ? "1" : "0"));
                 sb.AppendLine("x=" + X);
                 sb.AppendLine("y=" + Y);
+                sb.AppendLine("language=" + NormalizeLanguage(Language));
                 sb.AppendLine("style=" + NormalizeStyle(Style));
                 sb.AppendLine("scale=" + NormalizeScale(Scale));
                 sb.AppendLine("baseSize=" + curBase);
@@ -288,7 +306,7 @@ namespace DropIsland
         public static string DisplayLabel(string combo)
         {
             string n = NormalizeCombo(combo);
-            return n == "CTRLx2" ? "Nhấn Ctrl 2 lần (mặc định)" : n;
+            return n == "CTRLx2" ? L.T("Double-tap Ctrl (default)", "Nhấn Ctrl 2 lần (mặc định)") : n;
         }
     }
 
@@ -632,7 +650,7 @@ namespace DropIsland
                 if (n <= 0)
                 {
                     if (got == 0) return false;
-                    throw new EndOfStreamException("Kết nối đóng giữa chừng");
+                    throw new EndOfStreamException(L.T("Connection closed unexpectedly", "Kết nối đóng giữa chừng"));
                 }
                 got += n;
             }
@@ -695,11 +713,11 @@ namespace DropIsland
             if (!ReadExact(stream, lenBuf, 0, 4)) return false;
             uint totalLen = ReadUInt32BE(lenBuf, 0);
             if (totalLen <= 48 || totalLen > MAX_FRAME_LEN)
-                throw new InvalidDataException("Độ dài frame mã hóa không hợp lệ: " + totalLen);
+                throw new InvalidDataException(L.T("Invalid encrypted frame length: ", "Độ dài frame mã hóa không hợp lệ: ") + totalLen);
 
             byte[] body = new byte[totalLen];
             if (!ReadExact(stream, body, 0, (int)totalLen))
-                throw new EndOfStreamException("Thiếu dữ liệu frame mã hóa");
+                throw new EndOfStreamException(L.T("Incomplete encrypted frame data", "Thiếu dữ liệu frame mã hóa"));
 
             int cipherLen = (int)totalLen - 16 - 32;
             byte[] iv = new byte[16];
@@ -716,7 +734,7 @@ namespace DropIsland
             byte[] expectedTag = PairCrypto.ComputeHmacBytes(macKey, macInput);
 
             if (!PairCrypto.ConstantTimeEquals(expectedTag, tag))
-                throw new CryptographicException("Xác thực HMAC thất bại (dữ liệu bị sửa đổi hoặc sai khóa)");
+                throw new CryptographicException(L.T("HMAC verification failed (data tampered or wrong key)", "Xác thực HMAC thất bại (dữ liệu bị sửa đổi hoặc sai khóa)"));
 
             byte[] plain;
             using (var aes = new AesCryptoServiceProvider())
@@ -729,7 +747,7 @@ namespace DropIsland
                 using (var dec = aes.CreateDecryptor())
                     plain = dec.TransformFinalBlock(cipher, 0, cipher.Length);
             }
-            if (plain.Length < 1) throw new InvalidDataException("Frame rỗng sau khi giải mã");
+            if (plain.Length < 1) throw new InvalidDataException(L.T("Empty frame after decryption", "Frame rỗng sau khi giải mã"));
             frameType = plain[0];
             payload = new byte[plain.Length - 1];
             if (payload.Length > 0) Buffer.BlockCopy(plain, 1, payload, 0, payload.Length);
@@ -756,7 +774,7 @@ namespace DropIsland
             {
                 if (b == '\r') continue;
                 hb.Add((byte)b);
-                if (hb.Count > maxBytes) throw new InvalidDataException("Header vượt quá giới hạn");
+                if (hb.Count > maxBytes) throw new InvalidDataException(L.T("Header exceeds maximum size", "Header vượt quá giới hạn"));
             }
             if (hb.Count == 0 && b < 0) return "";
             return Encoding.UTF8.GetString(hb.ToArray());
@@ -782,7 +800,7 @@ namespace DropIsland
             if (!ar.AsyncWaitHandle.WaitOne(connectTimeoutMs))
             {
                 try { client.Close(); } catch { }
-                throw new TimeoutException("Hết thời gian chờ kết nối (" + (connectTimeoutMs / 1000.0).ToString("0.#") + "s)");
+                throw new TimeoutException(L.T("Connection timed out (", "Hết thời gian chờ kết nối (") + (connectTimeoutMs / 1000.0).ToString("0.#") + "s)");
             }
             client.EndConnect(ar);
             TuneSocket(client, connectTimeoutMs);
@@ -875,14 +893,14 @@ namespace DropIsland
             ns.Flush();
 
             string srvLine = ReadLineUtf8(ns);
-            if (string.IsNullOrEmpty(srvLine)) throw new IOException("Máy nhận đóng kết nối khi bắt tay");
-            if (srvLine.StartsWith("ERR ")) throw new IOException("Máy nhận trả lời: " + srvLine);
-            if (JsonGetLong(srvLine, "ok") != 1) throw new IOException("Bắt tay mã hóa thất bại: " + srvLine);
+            if (string.IsNullOrEmpty(srvLine)) throw new IOException(L.T("Receiver closed connection during handshake", "Máy nhận đóng kết nối khi bắt tay"));
+            if (srvLine.StartsWith("ERR ")) throw new IOException(L.T("Receiver replied: ", "Máy nhận trả lời: ") + srvLine);
+            if (JsonGetLong(srvLine, "ok") != 1) throw new IOException(L.T("Encrypted handshake failed: ", "Bắt tay mã hóa thất bại: ") + srvLine);
 
             string sNonceB64 = JsonGet(srvLine, "nonce");
             string sAuthB64 = JsonGet(srvLine, "auth");
             if (string.IsNullOrEmpty(sNonceB64) || string.IsNullOrEmpty(sAuthB64))
-                throw new CryptographicException("Phản hồi bắt tay thiếu nonce/auth");
+                throw new CryptographicException(L.T("Handshake response missing nonce/auth", "Phản hồi bắt tay thiếu nonce/auth"));
 
             byte[] sNonce = Convert.FromBase64String(sNonceB64);
             byte[] sAuth = Convert.FromBase64String(sAuthB64);
@@ -892,7 +910,7 @@ namespace DropIsland
             byte[] expectedSrvAuth = PairCrypto.ComputeHmacBytes(macKey,
                 "SRV_AUTH:" + fromId + ":" + Convert.ToBase64String(cNonce) + ":" + sNonceB64);
             if (!PairCrypto.ConstantTimeEquals(expectedSrvAuth, sAuth))
-                throw new CryptographicException("Xác thực máy nhận thất bại (sai khóa hoặc giả mạo)");
+                throw new CryptographicException(L.T("Receiver authentication failed (wrong key or spoofing)", "Xác thực máy nhận thất bại (sai khóa hoặc giả mạo)"));
 
             byte[] cliAuth = PairCrypto.ComputeHmacBytes(macKey,
                 "CLI_AUTH:" + fromId + ":" + Convert.ToBase64String(cNonce) + ":" + sNonceB64);
@@ -903,7 +921,7 @@ namespace DropIsland
 
             string okAuth = ReadLineUtf8(ns);
             if (!okAuth.StartsWith("OK AUTH"))
-                throw new CryptographicException("Máy nhận từ chối xác thực: " + okAuth);
+                throw new CryptographicException(L.T("Receiver rejected authentication: ", "Máy nhận từ chối xác thực: ") + okAuth);
 
             return new EncryptedChannel(ns, encKey, macKey);
         }
@@ -920,29 +938,29 @@ namespace DropIsland
             {
                 byte dfType; byte[] dfPayload;
                 if (!ch.ReadFrame(out dfType, out dfPayload) || dfType != EncryptedChannel.FRAME_ACK)
-                    throw new IOException("Máy nhận không gửi ACK hợp lệ");
+                    throw new IOException(L.T("Receiver did not send a valid ACK", "Máy nhận không gửi ACK hợp lệ"));
                 string dAck = Encoding.UTF8.GetString(dfPayload);
-                if (!dAck.StartsWith("OK")) throw new IOException("Máy nhận trả lời: " + dAck);
+                if (!dAck.StartsWith("OK")) throw new IOException(L.T("Receiver replied: ", "Máy nhận trả lời: ") + dAck);
                 return "DIR";
             }
 
             byte rType; byte[] rPayload;
             if (!ch.ReadFrame(out rType, out rPayload))
-                throw new IOException("Máy nhận đóng kết nối trước khi truyền file");
+                throw new IOException(L.T("Receiver closed connection before transfer", "Máy nhận đóng kết nối trước khi truyền file"));
             string rMsg = Encoding.UTF8.GetString(rPayload).Trim();
             if (rType == EncryptedChannel.FRAME_ACK)
             {
                 if (rMsg.StartsWith("OK SKIPPED")) return "SKIPPED";
-                throw new IOException("Máy nhận trả lời: " + rMsg);
+                throw new IOException(L.T("Receiver replied: ", "Máy nhận trả lời: ") + rMsg);
             }
             if (rType != EncryptedChannel.FRAME_RESUME)
-                throw new IOException("Phản hồi tiền truyền không hợp lệ: " + rMsg);
+                throw new IOException(L.T("Invalid pre-transfer response: ", "Phản hồi tiền truyền không hợp lệ: ") + rMsg);
             if (rMsg == "SKIP")
             {
                 if (onBytesDelta != null && entry.Size > 0) onBytesDelta(entry.Size);
                 return "SKIPPED";
             }
-            if (rMsg.StartsWith("ERR ")) throw new IOException("Máy nhận trả lời: " + rMsg);
+            if (rMsg.StartsWith("ERR ")) throw new IOException(L.T("Receiver replied: ", "Máy nhận trả lời: ") + rMsg);
 
             long resumeOffset = 0;
             if (rMsg.StartsWith("RESUME "))
@@ -963,7 +981,7 @@ namespace DropIsland
                         if (isCancelled != null && isCancelled())
                         {
                             try { ch.WriteFrameString(EncryptedChannel.FRAME_CANCEL, "cancelled"); ns.Flush(); } catch { }
-                            throw new OperationCanceledException("Đã hủy truyền file");
+                            throw new OperationCanceledException(L.T("Transfer cancelled", "Đã hủy truyền file"));
                         }
                         int toRead = (int)Math.Min(buf.Length, resumeOffset - hashed);
                         int nr = fs.Read(buf, 0, toRead);
@@ -980,7 +998,7 @@ namespace DropIsland
                     if (isCancelled != null && isCancelled())
                     {
                         try { ch.WriteFrameString(EncryptedChannel.FRAME_CANCEL, "cancelled"); ns.Flush(); } catch { }
-                        throw new OperationCanceledException("Đã hủy truyền file");
+                        throw new OperationCanceledException(L.T("Transfer cancelled", "Đã hủy truyền file"));
                     }
                     sha.TransformBlock(buf, 0, n, null, 0);
                     ch.WriteFrame(EncryptedChannel.FRAME_DATA, buf, 0, n);
@@ -994,12 +1012,12 @@ namespace DropIsland
             byte fType;
             byte[] fPayload;
             if (!ch.ReadFrame(out fType, out fPayload) || fType != EncryptedChannel.FRAME_ACK)
-                throw new IOException("Máy nhận không gửi ACK hợp lệ");
+                throw new IOException(L.T("Receiver did not send a valid ACK", "Máy nhận không gửi ACK hợp lệ"));
             string ack = Encoding.UTF8.GetString(fPayload);
-            if (!ack.StartsWith("OK ")) throw new IOException("Máy nhận trả lời: " + ack);
+            if (!ack.StartsWith("OK ")) throw new IOException(L.T("Receiver replied: ", "Máy nhận trả lời: ") + ack);
             string remoteSha = ack.Substring(3).Trim();
             if (!string.Equals(localSha, remoteSha, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("SHA256 không khớp");
+                throw new IOException(L.T("SHA256 mismatch", "SHA256 không khớp"));
             return remoteSha;
         }
 
@@ -2232,7 +2250,7 @@ namespace DropIsland
                             g.FillEllipse(br, cx - r, cy - r, r * 2f, r * 2f);
                             g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
                         }
-                        string shortNum = DisplayName.Replace(" máy", "");
+                        string shortNum = DisplayName.Replace(" máy", "").Replace(" more", "");
                         using (var f = new Font("Segoe UI", IsHighlighted ? 14f : 12.5f, FontStyle.Bold))
                         using (var wb = new SolidBrush(Color.FromArgb((int)(255 * dimAlpha), 255, 255, 255)))
                         using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
@@ -2543,6 +2561,8 @@ namespace DropIsland
 
         ToolStripMenuItem pillTopItem, trayTopItem;
         ToolStripMenuItem pillHideItem, trayHideItem;
+        ToolStripMenuItem trayNotifItem, trayTransferItem, trayFolderItem, traySettingsItem, trayAutoItem, trayExitItem;
+        ToolStripMenuItem pillLockItem, pillSettingsItem, pillExitItem;
         ToolStripMenuItem pairingMenu;
         readonly HashSet<ToolStripDropDown> hookedDropDowns = new HashSet<ToolStripDropDown>();
 
@@ -2608,9 +2628,9 @@ namespace DropIsland
         }
         static string FormatSummary(IList<string> names)
         {
-            if (names == null || names.Count == 0) return "(không rõ mục)";
+            if (names == null || names.Count == 0) return L.T("(unknown item)", "(không rõ mục)");
             if (names.Count == 1) return names[0];
-            return names[0] + " và " + (names.Count - 1) + " mục khác";
+            return names[0] + L.T(" and " + (names.Count - 1) + " more", " và " + (names.Count - 1) + " mục khác");
         }
 
         Point ClampCenter(Point desired, int sz)
@@ -2636,6 +2656,7 @@ namespace DropIsland
         public PillForm(Config cfg)
         {
             this.cfg = cfg;
+            L.Current = Config.NormalizeLanguage(cfg.Language);
             LoadNotifs();
             Directory.CreateDirectory(cfg.ReceiveDir);
             LoadAssets();
@@ -2669,24 +2690,25 @@ namespace DropIsland
 
             tray = new NotifyIcon { Icon = appIcon ?? SystemIcons.Application, Text = "DropIsland - " + cfg.Name, Visible = true };
             var trayMenu = new ContextMenuStrip();
-            trayMenu.Items.Add("Mở danh sách thông báo", null, (s, e) => ToggleNotifPanel());
-            trayMenu.Items.Add("Mở danh sách truyền file", null, (s, e) => ToggleTransferPanel());
-            trayMenu.Items.Add("Mở thư mục nhận", null, (s, e) => OpenFolder(cfg.ReceiveDir));
-            trayMenu.Items.Add("⚙ Cài đặt...", null, (s, e) => ShowSettingsDialog());
-            trayHideItem = new ToolStripMenuItem("Ẩn đảo", null, (s, e) => ToggleHideIsland());
-            trayMenu.Items.Add(trayHideItem);
-            trayTopItem = new ToolStripMenuItem("Ghim luôn trên cùng", null, (s, e) => SetAlwaysOnTop(!cfg.AlwaysOnTop)) { Checked = cfg.AlwaysOnTop };
-            trayMenu.Items.Add(trayTopItem);
-            var autoItem = new ToolStripMenuItem("Khởi động cùng Windows", null, (s, e) =>
+            trayNotifItem = new ToolStripMenuItem(L.T("Notifications", "Mở danh sách thông báo"), null, (s, e) => ToggleNotifPanel());
+            trayTransferItem = new ToolStripMenuItem(L.T("Transfers", "Mở danh sách truyền file"), null, (s, e) => ToggleTransferPanel());
+            trayFolderItem = new ToolStripMenuItem(L.T("Open receive folder", "Mở thư mục nhận"), null, (s, e) => OpenFolder(cfg.ReceiveDir));
+            traySettingsItem = new ToolStripMenuItem(L.T("⚙ Settings...", "⚙ Cài đặt..."), null, (s, e) => ShowSettingsDialog());
+            trayHideItem = new ToolStripMenuItem(L.T("Hide island", "Ẩn đảo"), null, (s, e) => ToggleHideIsland());
+            trayTopItem = new ToolStripMenuItem(L.T("Always on top", "Ghim luôn trên cùng"), null, (s, e) => SetAlwaysOnTop(!cfg.AlwaysOnTop)) { Checked = cfg.AlwaysOnTop };
+            trayAutoItem = new ToolStripMenuItem(L.T("Start with Windows", "Khởi động cùng Windows"), null, (s, e) =>
             {
                 bool on = !IsAutostart(); SetAutostart(on); ((ToolStripMenuItem)s).Checked = on;
             }) { Checked = IsAutostart() };
-            trayMenu.Items.Add(autoItem);
-            trayMenu.Items.Add("Thoát", null, (s, e) => { tray.Visible = false; Application.Exit(); });
+            trayExitItem = new ToolStripMenuItem(L.T("Exit", "Thoát"), null, (s, e) => { tray.Visible = false; Application.Exit(); });
+            trayMenu.Items.AddRange(new ToolStripItem[] {
+                trayNotifItem, trayTransferItem, trayFolderItem, traySettingsItem,
+                trayHideItem, trayTopItem, trayAutoItem, trayExitItem
+            });
             trayMenu.Opening += (s, e) => {
-                if (trayHideItem != null) trayHideItem.Text = userHidden ? "Hiện đảo" : "Ẩn đảo";
+                if (trayHideItem != null) trayHideItem.Text = userHidden ? L.T("Show island", "Hiện đảo") : L.T("Hide island", "Ẩn đảo");
                 if (trayTopItem != null) trayTopItem.Checked = TopMost;
-                autoItem.Checked = IsAutostart();
+                trayAutoItem.Checked = IsAutostart();
                 HookSmartSubmenus(trayMenu);
             };
             trayMenu.Opened += (s, e) => ClampRootMenu(trayMenu);
@@ -2695,26 +2717,28 @@ namespace DropIsland
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) { Log("click tray icon, mo/dong danh sach thong bao"); ToggleNotifPanel(); } };
 
             var pillMenu = new ContextMenuStrip();
-            pillHideItem = new ToolStripMenuItem("Ẩn đảo", null, (s, e) => ToggleHideIsland());
-            pillTopItem = new ToolStripMenuItem("Luôn trên cùng (always on top)", null, (s, e) => SetAlwaysOnTop(!cfg.AlwaysOnTop))
+            pillHideItem = new ToolStripMenuItem(L.T("Hide island", "Ẩn đảo"), null, (s, e) => ToggleHideIsland());
+            pillTopItem = new ToolStripMenuItem(L.T("Always on top", "Luôn trên cùng (always on top)"), null, (s, e) => SetAlwaysOnTop(!cfg.AlwaysOnTop))
             { Checked = cfg.AlwaysOnTop, CheckOnClick = false };
-            var lockItem = new ToolStripMenuItem("Cố định vị trí", null, (s, e) =>
+            pillLockItem = new ToolStripMenuItem(L.T("Lock position", "Cố định vị trí"), null, (s, e) =>
             {
                 cfg.Locked = !cfg.Locked; cfg.Save(); ((ToolStripMenuItem)s).Checked = cfg.Locked;
             }) { Checked = cfg.Locked, CheckOnClick = false };
 
-            pairingMenu = new ToolStripMenuItem("Ghép đôi (Pairing)");
+            pairingMenu = new ToolStripMenuItem(L.T("Pairing", "Ghép đôi (Pairing)"));
+            pillSettingsItem = new ToolStripMenuItem(L.T("⚙ Settings...", "⚙ Cài đặt..."), null, (s, e) => ShowSettingsDialog());
+            pillExitItem = new ToolStripMenuItem(L.T("Exit DropIsland", "Tắt hẳn phần mềm"), null, (s, e) => { tray.Visible = false; Application.Exit(); });
 
             pillMenu.Items.AddRange(new ToolStripItem[] {
-                pillHideItem, pillTopItem, lockItem,
+                pillHideItem, pillTopItem, pillLockItem,
                 new ToolStripSeparator(),
                 pairingMenu,
-                new ToolStripMenuItem("⚙ Cài đặt...", null, (s, e) => ShowSettingsDialog()),
+                pillSettingsItem,
                 new ToolStripSeparator(),
-                new ToolStripMenuItem("Tắt hẳn phần mềm", null, (s, e) => { tray.Visible = false; Application.Exit(); })
+                pillExitItem
             });
             pillMenu.Opening += (s, e) => {
-                if (pillHideItem != null) pillHideItem.Text = userHidden ? "Hiện đảo" : "Ẩn đảo";
+                if (pillHideItem != null) pillHideItem.Text = userHidden ? L.T("Show island", "Hiện đảo") : L.T("Hide island", "Ẩn đảo");
                 if (pillTopItem != null) pillTopItem.Checked = TopMost;
                 RebuildPeerMenus();
                 HookSmartSubmenus(pillMenu);
@@ -3117,18 +3141,44 @@ namespace DropIsland
             Win32.SetWindowPos(child.Handle, IntPtr.Zero, nx, ny, 0, 0, Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
         }
 
+        void ApplyLanguage()
+        {
+            L.Current = Config.NormalizeLanguage(cfg.Language);
+            if (trayNotifItem != null) trayNotifItem.Text = L.T("Notifications", "Mở danh sách thông báo");
+            if (trayTransferItem != null) trayTransferItem.Text = L.T("Transfers", "Mở danh sách truyền file");
+            if (trayFolderItem != null) trayFolderItem.Text = L.T("Open receive folder", "Mở thư mục nhận");
+            if (traySettingsItem != null) traySettingsItem.Text = L.T("⚙ Settings...", "⚙ Cài đặt...");
+            if (trayHideItem != null) trayHideItem.Text = userHidden ? L.T("Show island", "Hiện đảo") : L.T("Hide island", "Ẩn đảo");
+            if (trayTopItem != null) trayTopItem.Text = L.T("Always on top", "Ghim luôn trên cùng");
+            if (trayAutoItem != null) trayAutoItem.Text = L.T("Start with Windows", "Khởi động cùng Windows");
+            if (trayExitItem != null) trayExitItem.Text = L.T("Exit", "Thoát");
+
+            if (pillHideItem != null) pillHideItem.Text = userHidden ? L.T("Show island", "Hiện đảo") : L.T("Hide island", "Ẩn đảo");
+            if (pillTopItem != null) pillTopItem.Text = L.T("Always on top", "Luôn trên cùng (always on top)");
+            if (pillLockItem != null) pillLockItem.Text = L.T("Lock position", "Cố định vị trí");
+            if (pairingMenu != null) pairingMenu.Text = L.T("Pairing", "Ghép đôi (Pairing)");
+            if (pillSettingsItem != null) pillSettingsItem.Text = L.T("⚙ Settings...", "⚙ Cài đặt...");
+            if (pillExitItem != null) pillExitItem.Text = L.T("Exit DropIsland", "Tắt hẳn phần mềm");
+
+            RebuildPeerMenus();
+            if (notifPanel != null && notifPanel.Visible) BuildNotifPanel();
+            if (transferPanel != null && transferPanel.Visible) BuildTransferPanel();
+            UpdateStatusPill();
+            RenderFrame();
+        }
+
         void RebuildPeerMenus()
         {
             pairingMenu.DropDownItems.Clear();
-            pairingMenu.DropDownItems.Add("➕ Thêm máy thủ công (IP / Tailscale)...", null, (s, e) => ShowAddManualPeerDialog());
+            pairingMenu.DropDownItems.Add(L.T("➕ Add device manually (IP / Tailscale)...", "➕ Thêm máy thủ công (IP / Tailscale)..."), null, (s, e) => ShowAddManualPeerDialog());
             pairingMenu.DropDownItems.Add(new ToolStripSeparator());
 
             var list = SnapshotPeers();
-            var pairedHeader = new ToolStripMenuItem("— Máy đã ghép đôi (" + list.Count + ") —") { Enabled = false };
+            var pairedHeader = new ToolStripMenuItem(L.T("— Paired devices (" + list.Count + ") —", "— Máy đã ghép đôi (" + list.Count + ") —")) { Enabled = false };
             pairingMenu.DropDownItems.Add(pairedHeader);
             if (list.Count == 0)
             {
-                pairingMenu.DropDownItems.Add(new ToolStripMenuItem("  (Chưa ghép đôi máy nào)") { Enabled = false });
+                pairingMenu.DropDownItems.Add(new ToolStripMenuItem(L.T("  (No paired devices yet)", "  (Chưa ghép đôi máy nào)")) { Enabled = false });
             }
             else
             {
@@ -3142,10 +3192,10 @@ namespace DropIsland
                     string lockIcon = hasKey ? " 🔒" : "";
 
                     var sub = new ToolStripMenuItem(dot + DisplayNameOf(peer) + lockIcon + " [" + planet + "] (" + peer.Host + ")");
-                    sub.DropDownItems.Add("Đổi tên hiển thị...", null, (s, e) => PromptRenamePeer(peer, false));
+                    sub.DropDownItems.Add(L.T("Rename display name...", "Đổi tên hiển thị..."), null, (s, e) => PromptRenamePeer(peer, false));
                     if (!hasKey)
-                        sub.DropDownItems.Add("Ghép đôi (mã 6 số) để kích hoạt...", null, (s, e) => BeginInitiatePairing(peer));
-                    sub.DropDownItems.Add("Thu hồi ghép đôi", null, (s, e) => RevokePeer(peer));
+                        sub.DropDownItems.Add(L.T("Pair (6-digit code) to activate...", "Ghép đôi (mã 6 số) để kích hoạt..."), null, (s, e) => BeginInitiatePairing(peer));
+                    sub.DropDownItems.Add(L.T("Revoke pairing", "Thu hồi ghép đôi"), null, (s, e) => RevokePeer(peer));
                     pairingMenu.DropDownItems.Add(sub);
                 }
             }
@@ -3155,18 +3205,18 @@ namespace DropIsland
             List<PeerInfo> pendList;
             lock (peerLock) pendList = new List<PeerInfo>(pendingPeersById.Values);
             pendList.Sort((a, b) => string.Compare(a.RawName, b.RawName, StringComparison.CurrentCultureIgnoreCase));
-            var pendHeader = new ToolStripMenuItem("— Máy chờ ghép đôi (" + pendList.Count + ") —") { Enabled = false };
+            var pendHeader = new ToolStripMenuItem(L.T("— Waiting to pair (" + pendList.Count + ") —", "— Máy chờ ghép đôi (" + pendList.Count + ") —")) { Enabled = false };
             pairingMenu.DropDownItems.Add(pendHeader);
             if (pendList.Count == 0)
             {
-                pairingMenu.DropDownItems.Add(new ToolStripMenuItem("  (Không có máy lạ đang chờ)") { Enabled = false });
+                pairingMenu.DropDownItems.Add(new ToolStripMenuItem(L.T("  (No unknown devices waiting)", "  (Không có máy lạ đang chờ)")) { Enabled = false });
             }
             else
             {
                 foreach (var p in pendList)
                 {
                     var peer = p;
-                    var item = new ToolStripMenuItem("⊕ " + peer.RawName + " (" + peer.Host + ") — Ghép đôi (mã 6 số)...", null, (s, e) => BeginInitiatePairing(peer));
+                    var item = new ToolStripMenuItem("⊕ " + peer.RawName + " (" + peer.Host + ") — " + L.T("Pair (6-digit code)...", "Ghép đôi (mã 6 số)..."), null, (s, e) => BeginInitiatePairing(peer));
                     pairingMenu.DropDownItems.Add(item);
                 }
             }
@@ -3178,7 +3228,7 @@ namespace DropIsland
             string prefill = afterPairing ? peer.RawName : DisplayNameOf(peer);
             using (var dlg = new Form
             {
-                Text = afterPairing ? "Đặt tên máy vừa ghép đôi" : "Đổi tên hiển thị máy",
+                Text = afterPairing ? L.T("Name newly paired device", "Đặt tên máy vừa ghép đôi") : L.T("Rename device", "Đổi tên hiển thị máy"),
                 Size = new Size(372, 162),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
@@ -3190,14 +3240,14 @@ namespace DropIsland
             {
                 var lbl = new Label {
                     Text = afterPairing
-                        ? ("Đã ghép đôi! Tên mặc định: " + peer.RawName + " (bấm OK để giữ hoặc sửa)")
-                        : ("Tên gốc: " + peer.RawName + "  (để trống để về mặc định)"),
+                        ? L.T("Paired! Default name: " + peer.RawName + " (click OK to keep or edit)", "Đã ghép đôi! Tên mặc định: " + peer.RawName + " (bấm OK để giữ hoặc sửa)")
+                        : L.T("Original name: " + peer.RawName + "  (leave blank to reset)", "Tên gốc: " + peer.RawName + "  (để trống để về mặc định)"),
                     Location = new Point(14, 14), Size = new Size(334, 22), AutoEllipsis = true,
                     ForeColor = Color.FromArgb(203, 213, 225)
                 };
                 var tb = new TextBox { Text = prefill, Location = new Point(14, 42), Width = 328, Font = new Font("Segoe UI", 10.0f), BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
                 var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(176, 80), Width = 78, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White };
-                var cancel = new Button { Text = "Hủy", DialogResult = DialogResult.Cancel, Location = new Point(264, 80), Width = 78, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White };
+                var cancel = new Button { Text = L.T("Cancel", "Hủy"), DialogResult = DialogResult.Cancel, Location = new Point(264, 80), Width = 78, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White };
                 dlg.Controls.AddRange(new Control[] { lbl, tb, ok, cancel });
                 dlg.AcceptButton = ok; dlg.CancelButton = cancel;
                 Log("mo cua so dat ten peer id=" + peer.Id + " prefill='" + prefill + "' afterPairing=" + afterPairing);
@@ -3398,8 +3448,8 @@ namespace DropIsland
                         {
                             pairStatusLbl.ForeColor = Color.FromArgb(248, 113, 113);
                             pairStatusLbl.Text = tooMany
-                                ? "Máy kia nhập sai quá 5 lần — đã hủy phiên."
-                                : ("Máy kia nhập sai mã (lần " + attempts + "/5).");
+                                ? L.T("Peer entered wrong code 5 times — session cancelled.", "Máy kia nhập sai quá 5 lần — đã hủy phiên.")
+                                : L.T("Peer entered wrong code (attempt " + attempts + "/5).", "Máy kia nhập sai mã (lần " + attempts + "/5).");
                         }
                         if (tooMany)
                         {
@@ -3446,11 +3496,11 @@ namespace DropIsland
                     {
                         lock (pairLock) pairSessionId = "";
                         if (pairRetryTimer != null) pairRetryTimer.Stop();
-                        if (pairErrorLbl != null && !pairErrorLbl.IsDisposed) pairErrorLbl.Text = "Nhập sai quá 5 lần — phiên đã bị hủy.";
+                        if (pairErrorLbl != null && !pairErrorLbl.IsDisposed) pairErrorLbl.Text = L.T("5 wrong attempts — session cancelled.", "Nhập sai quá 5 lần — phiên đã bị hủy.");
                         if (pairSubmitBtn != null && !pairSubmitBtn.IsDisposed) pairSubmitBtn.Enabled = false;
                         return;
                     }
-                    if (pairErrorLbl != null && !pairErrorLbl.IsDisposed) pairErrorLbl.Text = "Mã ghép đôi không đúng! Vui lòng nhập lại.";
+                    if (pairErrorLbl != null && !pairErrorLbl.IsDisposed) pairErrorLbl.Text = L.T("Incorrect pairing code! Please try again.", "Mã ghép đôi không đúng! Vui lòng nhập lại.");
                     if (pairCodeBox != null && !pairCodeBox.IsDisposed) { pairCodeBox.SelectAll(); pairCodeBox.Focus(); }
                     if (pairSubmitBtn != null && !pairSubmitBtn.IsDisposed) pairSubmitBtn.Enabled = true;
                 }));
@@ -3473,7 +3523,7 @@ namespace DropIsland
             if (pairDialog != null && !pairDialog.IsDisposed) { pairDialog.Close(); pairDialog = null; }
             var dlg = new Form
             {
-                Text = "Nhập mã ghép đôi",
+                Text = L.T("Enter Pairing Code", "Nhập mã ghép đôi"),
                 Size = new Size(376, 240),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
@@ -3483,7 +3533,7 @@ namespace DropIsland
                 ForeColor = Color.White
             };
             var lbl = new Label {
-                Text = "Nhập mã 6 số đang hiển thị trên máy: " + peerName,
+                Text = L.T("Enter the 6-digit code shown on: " + peerName, "Nhập mã 6 số đang hiển thị trên máy: " + peerName),
                 Location = new Point(16, 14), Size = new Size(334, 24), ForeColor = Color.FromArgb(203, 213, 225)
             };
             var tb = new TextBox {
@@ -3499,16 +3549,16 @@ namespace DropIsland
                 ForeColor = Color.FromArgb(248, 113, 113), Font = new Font("Segoe UI", 9.0f, FontStyle.Bold)
             };
             var statusLbl = new Label {
-                Text = "Chỉ ghép đôi khi nhập đúng 6 số từ máy bên kia.",
+                Text = L.T("Devices only pair after entering the exact 6-digit code.", "Chỉ ghép đôi khi nhập đúng 6 số từ máy bên kia."),
                 Location = new Point(16, 132), Size = new Size(334, 20), ForeColor = Color.FromArgb(148, 163, 184)
             };
             var submitBtn = new Button {
-                Text = "Xác nhận ghép đôi", Location = new Point(16, 158), Width = 208, Height = 32,
+                Text = L.T("Confirm Pairing", "Xác nhận ghép đôi"), Location = new Point(16, 158), Width = 208, Height = 32,
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White,
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
             var cancelBtn = new Button {
-                Text = "Hủy", Location = new Point(234, 158), Width = 110, Height = 32,
+                Text = L.T("Cancel", "Hủy"), Location = new Point(234, 158), Width = 110, Height = 32,
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(71, 85, 105), ForeColor = Color.White,
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
@@ -3516,7 +3566,7 @@ namespace DropIsland
                 string typed = (tb.Text ?? "").Trim();
                 if (typed.Length != 6)
                 {
-                    errLbl.Text = "Vui lòng nhập đủ 6 chữ số.";
+                    errLbl.Text = L.T("Please enter all 6 digits.", "Vui lòng nhập đủ 6 chữ số.");
                     tb.Focus();
                     return;
                 }
@@ -3562,7 +3612,7 @@ namespace DropIsland
             if (pairDialog != null && !pairDialog.IsDisposed) { pairDialog.Close(); pairDialog = null; }
             var dlg = new Form
             {
-                Text = "Mã ghép đôi DropIsland",
+                Text = L.T("DropIsland Pairing Code", "Mã ghép đôi DropIsland"),
                 Size = new Size(368, 224),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
@@ -3572,7 +3622,7 @@ namespace DropIsland
                 ForeColor = Color.White
             };
             var lbl = new Label {
-                Text = "Yêu cầu ghép đôi từ: " + peerName + "\nĐọc mã 6 số dưới đây để nhập trên máy kia:",
+                Text = L.T("Pairing request from: " + peerName + "\nEnter this 6-digit code on the other device:", "Yêu cầu ghép đôi từ: " + peerName + "\nĐọc mã 6 số dưới đây để nhập trên máy kia:"),
                 Location = new Point(16, 14), Size = new Size(328, 42), ForeColor = Color.FromArgb(203, 213, 225)
             };
             var codeLbl = new Label {
@@ -3583,11 +3633,11 @@ namespace DropIsland
                 BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.FromArgb(125, 211, 252)
             };
             var statusLbl = new Label {
-                Text = "Đang chờ máy kia nhập đúng mã 6 số...",
+                Text = L.T("Waiting for the other device to enter the code...", "Đang chờ máy kia nhập đúng mã 6 số..."),
                 Location = new Point(16, 124), Size = new Size(328, 20), ForeColor = Color.FromArgb(148, 163, 184)
             };
             var cancelBtn = new Button {
-                Text = "Hủy", Location = new Point(234, 150), Width = 110, Height = 32,
+                Text = L.T("Cancel", "Hủy"), Location = new Point(234, 150), Width = 110, Height = 32,
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(71, 85, 105), ForeColor = Color.White,
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
@@ -3633,8 +3683,8 @@ namespace DropIsland
         {
             using (var dlg = new Form
             {
-                Text = "Thêm máy thủ công (IP / Tailscale)",
-                Size = new Size(420, 266),
+                Text = L.T("Add Device Manually (IP / Tailscale)", "Thêm máy thủ công (IP / Tailscale)"),
+                Size = new Size(424, 266),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
                 MaximizeBox = false, MinimizeBox = false,
@@ -3643,25 +3693,25 @@ namespace DropIsland
                 ForeColor = Color.White
             })
             {
-                var lHost = new Label { Text = "Địa chỉ IP hoặc tên Tailscale (vd: 192.168.1.25 hoặc may.ts.net):", Location = new Point(16, 14), Size = new Size(376, 18), ForeColor = Color.FromArgb(203, 213, 225) };
-                var tbHost = new TextBox { Location = new Point(16, 36), Width = 372, Font = new Font("Segoe UI", 10f), BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White };
+                var lHost = new Label { Text = L.T("IP address or Tailscale hostname (e.g. 192.168.1.25 or host.ts.net):", "Địa chỉ IP hoặc tên Tailscale (vd: 192.168.1.25 hoặc may.ts.net):"), Location = new Point(16, 14), Size = new Size(380, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var tbHost = new TextBox { Location = new Point(16, 36), Width = 376, Font = new Font("Segoe UI", 10f), BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White };
 
-                var lPort = new Label { Text = "Cổng TCP (mặc định 18793):", Location = new Point(16, 72), Size = new Size(176, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var lPort = new Label { Text = L.T("TCP Port (default 18793):", "Cổng TCP (mặc định 18793):"), Location = new Point(16, 72), Size = new Size(176, 18), ForeColor = Color.FromArgb(203, 213, 225) };
                 var tbPort = new TextBox { Text = cfg.Port.ToString(), Location = new Point(16, 94), Width = 120, Font = new Font("Segoe UI", 10f), BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White };
 
-                var lName = new Label { Text = "Tên gợi nhớ (tùy chọn):", Location = new Point(156, 72), Size = new Size(220, 18), ForeColor = Color.FromArgb(203, 213, 225) };
-                var tbName = new TextBox { Location = new Point(156, 94), Width = 232, Font = new Font("Segoe UI", 10f), BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White };
+                var lName = new Label { Text = L.T("Nickname (optional):", "Tên gợi nhớ (tùy chọn):"), Location = new Point(156, 72), Size = new Size(220, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var tbName = new TextBox { Location = new Point(156, 94), Width = 236, Font = new Font("Segoe UI", 10f), BackColor = Color.FromArgb(30, 41, 59), ForeColor = Color.White };
 
-                var statusLbl = new Label { Text = "Nhập địa chỉ rồi bấm 'Tìm & Ghép đôi'.", Location = new Point(16, 130), Size = new Size(372, 38), ForeColor = Color.FromArgb(148, 163, 184) };
+                var statusLbl = new Label { Text = L.T("Enter an address and click 'Find & Pair'.", "Nhập địa chỉ rồi bấm 'Tìm & Ghép đôi'."), Location = new Point(16, 130), Size = new Size(376, 38), ForeColor = Color.FromArgb(148, 163, 184) };
 
-                var findBtn = new Button { Text = "Tìm & Ghép đôi", Location = new Point(16, 178), Width = 136, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-                var saveBtn = new Button { Text = "Lưu chờ kết nối", Location = new Point(160, 178), Width = 136, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Enabled = true };
-                var cancelBtn = new Button { Text = "Hủy", Location = new Point(304, 178), Width = 84, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(71, 85, 105), ForeColor = Color.White };
+                var findBtn = new Button { Text = L.T("Find & Pair", "Tìm & Ghép đôi"), Location = new Point(16, 178), Width = 136, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+                var saveBtn = new Button { Text = L.T("Save as Pending", "Lưu chờ kết nối"), Location = new Point(160, 178), Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Enabled = true };
+                var cancelBtn = new Button { Text = L.T("Cancel", "Hủy"), Location = new Point(308, 178), Width = 84, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(71, 85, 105), ForeColor = Color.White };
 
                 PeerInfo foundToPair = null;
                 saveBtn.Click += (s, e) => {
                     string host = (tbHost.Text ?? "").Trim();
-                    if (string.IsNullOrEmpty(host)) { statusLbl.ForeColor = Color.FromArgb(248, 113, 113); statusLbl.Text = "Vui lòng nhập IP hoặc hostname."; return; }
+                    if (string.IsNullOrEmpty(host)) { statusLbl.ForeColor = Color.FromArgb(248, 113, 113); statusLbl.Text = L.T("Please enter an IP or hostname.", "Vui lòng nhập IP hoặc hostname."); return; }
                     int port = cfg.Port; int.TryParse((tbPort.Text ?? "").Trim(), out port); if (port <= 0) port = cfg.Port;
                     string lbl = (tbName.Text ?? "").Trim();
                     if (string.IsNullOrEmpty(lbl)) lbl = host.Replace('.', '_');
@@ -3679,11 +3729,11 @@ namespace DropIsland
 
                 findBtn.Click += (s, e) => {
                     string host = (tbHost.Text ?? "").Trim();
-                    if (string.IsNullOrEmpty(host)) { statusLbl.ForeColor = Color.FromArgb(248, 113, 113); statusLbl.Text = "Vui lòng nhập IP hoặc hostname."; return; }
+                    if (string.IsNullOrEmpty(host)) { statusLbl.ForeColor = Color.FromArgb(248, 113, 113); statusLbl.Text = L.T("Please enter an IP or hostname.", "Vui lòng nhập IP hoặc hostname."); return; }
                     int port = cfg.Port; int.TryParse((tbPort.Text ?? "").Trim(), out port); if (port <= 0) port = cfg.Port;
                     findBtn.Enabled = false;
                     statusLbl.ForeColor = Color.FromArgb(125, 211, 252);
-                    statusLbl.Text = "Đang tìm " + host + ":" + port + "...";
+                    statusLbl.Text = L.T("Searching for ", "Đang tìm ") + host + ":" + port + "...";
 
                     new Thread(() => {
                         IPAddress ip = ResolveHostCached(host, true);
@@ -3721,12 +3771,12 @@ namespace DropIsland
                                 if (ip == null)
                                 {
                                     statusLbl.ForeColor = Color.FromArgb(248, 113, 113);
-                                    statusLbl.Text = "Không phân giải được địa chỉ '" + host + "'. Bạn có thể bấm 'Lưu chờ kết nối'.";
+                                    statusLbl.Text = L.T("Could not resolve '" + host + "'. You can click 'Save as Pending'.", "Không phân giải được địa chỉ '" + host + "'. Bạn có thể bấm 'Lưu chờ kết nối'.");
                                 }
                                 else if (match == null)
                                 {
                                     statusLbl.ForeColor = Color.FromArgb(250, 204, 21);
-                                    statusLbl.Text = "Không thấy DropIsland phản hồi tại " + ip + ":" + port + ". Bấm 'Lưu chờ kết nối' để tự ping nền.";
+                                    statusLbl.Text = L.T("No DropIsland response at " + ip + ":" + port + ". Click 'Save as Pending' to keep pinging.", "Không thấy DropIsland phản hồi tại " + ip + ":" + port + ". Bấm 'Lưu chờ kết nối' để tự ping nền.");
                                 }
                                 else if (alreadyPaired)
                                 {
@@ -3735,7 +3785,7 @@ namespace DropIsland
                                     cfg.PairedPeers[match.Id] = (match.RawName ?? match.Id).Replace("|", " ") + "|" + host + "|" + port;
                                     cfg.Save();
                                     UpdateConnState();
-                                    MessageBox.Show(dlg, "Máy '" + DisplayNameOf(match) + "' đã ghép đôi sẵn và vừa phản hồi!\nĐã cập nhật địa chỉ: " + host + ":" + port, "Đã kết nối", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                    MessageBox.Show(dlg, L.T("Device '" + DisplayNameOf(match) + "' is already paired and responded!\nUpdated address: " + host + ":" + port, "Máy '" + DisplayNameOf(match) + "' đã ghép đôi sẵn và vừa phản hồi!\nĐã cập nhật địa chỉ: " + host + ":" + port), L.T("Connected", "Đã kết nối"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                                     dlg.Close();
                                 }
                                 else
@@ -3768,8 +3818,8 @@ namespace DropIsland
 
             using (var dlg = new Form
             {
-                Text = "Cài đặt DropIsland",
-                Size = new Size(496, 456),
+                Text = L.T("DropIsland Settings", "Cài đặt DropIsland"),
+                Size = new Size(496, 498),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
                 MaximizeBox = false, MinimizeBox = false,
@@ -3781,48 +3831,58 @@ namespace DropIsland
                 var tabs = new TabControl
                 {
                     Location = new Point(12, 12),
-                    Size = new Size(456, 352),
+                    Size = new Size(456, 394),
                     Font = new Font("Segoe UI", 9.2f)
                 };
 
-                // ---- TAB 1: Chung & Giao dien ----
-                var tabGeneral = new TabPage("Chung & Giao diện")
+                // ---- TAB 1: General & Appearance ----
+                var tabGeneral = new TabPage(L.T("General & Appearance", "Chung & Giao diện"))
                 {
                     BackColor = Color.FromArgb(24, 34, 52),
                     ForeColor = Color.White,
                     Padding = new Padding(12)
                 };
 
-                var lName = new Label { Text = "Tên hiển thị của máy này:", Location = new Point(16, 16), Size = new Size(410, 18), ForeColor = Color.FromArgb(203, 213, 225) };
-                var tbName = new TextBox { Text = cfg.Name, Location = new Point(16, 38), Width = 412, Font = new Font("Segoe UI", 9.8f), BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
+                var lLang = new Label { Text = L.T("Language / Ngôn ngữ:", "Ngôn ngữ / Language:"), Location = new Point(16, 16), Size = new Size(190, 20), ForeColor = Color.FromArgb(203, 213, 225) };
+                var cbLang = new ComboBox { Location = new Point(232, 13), Width = 196, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
+                cbLang.Items.AddRange(new object[] { "English (Default)", "Tiếng Việt" });
+                cbLang.SelectedIndex = Config.NormalizeLanguage(cfg.Language) == "vi" ? 1 : 0;
 
-                var lStyle = new Label { Text = "Kiểu hình đảo:", Location = new Point(16, 76), Size = new Size(195, 18), ForeColor = Color.FromArgb(203, 213, 225) };
-                var cbStyle = new ComboBox { Location = new Point(16, 98), Width = 196, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
-                cbStyle.Items.AddRange(new object[] { "Hố đen", "Bão lốc" });
+                var lName = new Label { Text = L.T("Device display name:", "Tên hiển thị của máy này:"), Location = new Point(16, 52), Size = new Size(410, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var tbName = new TextBox { Text = cfg.Name, Location = new Point(16, 74), Width = 412, Font = new Font("Segoe UI", 9.8f), BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
+
+                var lStyle = new Label { Text = L.T("Island style:", "Kiểu hình đảo:"), Location = new Point(16, 112), Size = new Size(195, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var cbStyle = new ComboBox { Location = new Point(16, 134), Width = 196, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
+                cbStyle.Items.AddRange(new object[] { L.T("Black Hole", "Hố đen"), L.T("Storm", "Bão lốc") });
                 cbStyle.SelectedIndex = cfg.Style == "storm" ? 1 : 0;
 
-                var lScale = new Label { Text = "Cỡ hình (zoom):", Location = new Point(232, 76), Size = new Size(195, 18), ForeColor = Color.FromArgb(203, 213, 225) };
-                var cbScale = new ComboBox { Location = new Point(232, 98), Width = 196, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
-                cbScale.Items.AddRange(new object[] { "Nhỏ (72 px)", "Vừa (96 px)", "Lớn (120 px)", "Rất lớn (144 px)" });
+                var lScale = new Label { Text = L.T("Island size (zoom):", "Cỡ hình (zoom):"), Location = new Point(232, 112), Size = new Size(195, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var cbScale = new ComboBox { Location = new Point(232, 134), Width = 196, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
+                cbScale.Items.AddRange(new object[] {
+                    L.T("Small (72 px)", "Nhỏ (72 px)"),
+                    L.T("Medium (96 px)", "Vừa (96 px)"),
+                    L.T("Large (120 px)", "Lớn (120 px)"),
+                    L.T("Extra Large (144 px)", "Rất lớn (144 px)")
+                });
                 cbScale.SelectedIndex = cfg.Scale == "small" ? 0 : (cfg.Scale == "large" ? 2 : (cfg.Scale == "xlarge" ? 3 : 1));
 
-                var lOpacity = new Label { Text = "Độ mờ khi rảnh: " + cfg.IdleOpacity + "%", Location = new Point(16, 138), Size = new Size(410, 18), ForeColor = Color.FromArgb(203, 213, 225) };
-                var tbOpacity = new TrackBar { Location = new Point(12, 158), Width = 420, Minimum = 50, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10, Value = Math.Max(50, Math.Min(100, cfg.IdleOpacity)), BackColor = Color.FromArgb(24, 34, 52) };
+                var lOpacity = new Label { Text = L.T("Idle opacity: ", "Độ mờ khi rảnh: ") + cfg.IdleOpacity + "%", Location = new Point(16, 174), Size = new Size(410, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var tbOpacity = new TrackBar { Location = new Point(12, 194), Width = 420, Minimum = 50, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10, Value = Math.Max(50, Math.Min(100, cfg.IdleOpacity)), BackColor = Color.FromArgb(24, 34, 52) };
                 tbOpacity.ValueChanged += (s, e) => {
-                    lOpacity.Text = "Độ mờ khi rảnh: " + tbOpacity.Value + "%";
+                    lOpacity.Text = L.T("Idle opacity: ", "Độ mờ khi rảnh: ") + tbOpacity.Value + "%";
                     cfg.IdleOpacity = tbOpacity.Value;
                     RenderFrame();
                 };
 
-                var chkHotkey = new CheckBox { Text = "Bật phím tắt gọi đảo", Checked = cfg.HotkeyEnabled, Location = new Point(16, 206), Size = new Size(210, 22), ForeColor = Color.FromArgb(226, 232, 240) };
-                var lHkHint = new Label { Text = "(Nhấn vào ô dưới rồi bấm tổ hợp phím mới)", Location = new Point(216, 209), Size = new Size(220, 16), ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 7.8f) };
-                var tbHotkey = new TextBox { Text = HotkeyHelper.DisplayLabel(curHotkeyCombo), Location = new Point(16, 232), Width = 280, ReadOnly = true, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.FromArgb(125, 211, 252), Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), TextAlign = HorizontalAlignment.Center };
-                var btnHkReset = new Button { Text = "Mặc định (Ctrl ×2)", Location = new Point(304, 231), Width = 124, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, Font = new Font("Segoe UI", 8.2f, FontStyle.Bold) };
+                var chkHotkey = new CheckBox { Text = L.T("Enable toggle hotkey", "Bật phím tắt gọi đảo"), Checked = cfg.HotkeyEnabled, Location = new Point(16, 244), Size = new Size(196, 22), ForeColor = Color.FromArgb(226, 232, 240) };
+                var lHkHint = new Label { Text = L.T("(Click box below & press new combo)", "(Nhấn vào ô dưới rồi bấm tổ hợp phím mới)"), Location = new Point(214, 247), Size = new Size(222, 16), ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 7.8f) };
+                var tbHotkey = new TextBox { Text = HotkeyHelper.DisplayLabel(curHotkeyCombo), Location = new Point(16, 270), Width = 280, ReadOnly = true, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.FromArgb(125, 211, 252), Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), TextAlign = HorizontalAlignment.Center };
+                var btnHkReset = new Button { Text = L.T("Default (Ctrl ×2)", "Mặc định (Ctrl ×2)"), Location = new Point(304, 269), Width = 124, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, Font = new Font("Segoe UI", 8.2f, FontStyle.Bold) };
                 btnHkReset.FlatAppearance.BorderSize = 0;
 
                 tbHotkey.Enter += (s, e) => {
                     recordingHotkey = true;
-                    tbHotkey.Text = "Đang nghe tổ hợp phím (vd: Ctrl+Shift+D)...";
+                    tbHotkey.Text = L.T("Press shortcut combo (e.g. Ctrl+Shift+D)...", "Đang nghe tổ hợp phím (vd: Ctrl+Shift+D)...");
                     tbHotkey.BackColor = Color.FromArgb(30, 58, 138);
                 };
                 tbHotkey.Leave += (s, e) => {
@@ -3845,73 +3905,82 @@ namespace DropIsland
                     tbHotkey.Text = HotkeyHelper.DisplayLabel(curHotkeyCombo);
                 };
 
-                var chkAuto = new CheckBox { Text = "Khởi động cùng Windows", Checked = IsAutostart(), Location = new Point(16, 268), Size = new Size(410, 22), ForeColor = Color.FromArgb(226, 232, 240) };
-                var chkSound = new CheckBox { Text = "Bật âm thanh thông báo nhẹ khi nhận xong / lỗi", Checked = cfg.SoundEnabled, Location = new Point(16, 294), Size = new Size(410, 22), ForeColor = Color.FromArgb(226, 232, 240) };
+                var chkAuto = new CheckBox { Text = L.T("Start with Windows", "Khởi động cùng Windows"), Checked = IsAutostart(), Location = new Point(16, 306), Size = new Size(410, 22), ForeColor = Color.FromArgb(226, 232, 240) };
+                var chkSound = new CheckBox { Text = L.T("Play subtle notification sound on complete / error", "Bật âm thanh thông báo nhẹ khi nhận xong / lỗi"), Checked = cfg.SoundEnabled, Location = new Point(16, 332), Size = new Size(410, 22), ForeColor = Color.FromArgb(226, 232, 240) };
 
-                tabGeneral.Controls.AddRange(new Control[] { lName, tbName, lStyle, cbStyle, lScale, cbScale, lOpacity, tbOpacity, chkHotkey, lHkHint, tbHotkey, btnHkReset, chkAuto, chkSound });
+                tabGeneral.Controls.AddRange(new Control[] { lLang, cbLang, lName, tbName, lStyle, cbStyle, lScale, cbScale, lOpacity, tbOpacity, chkHotkey, lHkHint, tbHotkey, btnHkReset, chkAuto, chkSound });
 
-                // ---- TAB 2: Truyen file & Nhan ----
-                var tabTransfer = new TabPage("Truyền file & Nhận")
+                // ---- TAB 2: Transfer & Receive ----
+                var tabTransfer = new TabPage(L.T("Transfer & Receive", "Truyền file & Nhận"))
                 {
                     BackColor = Color.FromArgb(24, 34, 52),
                     ForeColor = Color.White,
                     Padding = new Padding(12)
                 };
 
-                var lDir = new Label { Text = "Thư mục nhận file mặc định:", Location = new Point(16, 16), Size = new Size(410, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var lDir = new Label { Text = L.T("Default receive folder:", "Thư mục nhận file mặc định:"), Location = new Point(16, 16), Size = new Size(410, 18), ForeColor = Color.FromArgb(203, 213, 225) };
                 var tbDir = new TextBox { Text = cfg.ReceiveDir, Location = new Point(16, 38), Width = 282, Font = new Font("Segoe UI", 9.3f), BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
-                var browseBtn = new Button { Text = "Chọn...", Location = new Point(304, 37), Width = 64, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White };
-                var openBtn = new Button { Text = "Mở", Location = new Point(374, 37), Width = 54, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White };
+                var browseBtn = new Button { Text = L.T("Browse...", "Chọn..."), Location = new Point(304, 37), Width = 68, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White };
+                var openBtn = new Button { Text = L.T("Open", "Mở"), Location = new Point(376, 37), Width = 52, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White };
                 browseBtn.FlatAppearance.BorderSize = 0; openBtn.FlatAppearance.BorderSize = 0;
                 browseBtn.Click += (s, e) => {
-                    using (var fbd = new FolderBrowserDialog { SelectedPath = Directory.Exists(tbDir.Text) ? tbDir.Text : cfg.ReceiveDir, Description = "Chọn thư mục lưu file nhận từ DropIsland" })
+                    using (var fbd = new FolderBrowserDialog { SelectedPath = Directory.Exists(tbDir.Text) ? tbDir.Text : cfg.ReceiveDir, Description = L.T("Select folder for received DropIsland files", "Chọn thư mục lưu file nhận từ DropIsland") })
                     {
                         if (fbd.ShowDialog(dlg) == DialogResult.OK) tbDir.Text = fbd.SelectedPath;
                     }
                 };
                 openBtn.Click += (s, e) => OpenFolder(tbDir.Text);
 
-                var chkSub = new CheckBox { Text = "Tự chia thư mục con theo tên máy gửi (vd: DropIsland\\Laptop\\...)", Checked = cfg.SubfolderBySender, Location = new Point(16, 78), Size = new Size(416, 22), ForeColor = Color.FromArgb(226, 232, 240) };
+                var chkSub = new CheckBox { Text = L.T("Sort into subfolder by sender name (e.g. DropIsland\\Laptop\\...)", "Tự chia thư mục con theo tên máy gửi (vd: DropIsland\\Laptop\\...)"), Checked = cfg.SubfolderBySender, Location = new Point(16, 78), Size = new Size(416, 22), ForeColor = Color.FromArgb(226, 232, 240) };
 
-                var lDup = new Label { Text = "Cách xử lý khi trùng tên file:", Location = new Point(16, 114), Size = new Size(200, 18), ForeColor = Color.FromArgb(203, 213, 225) };
+                var lDup = new Label { Text = L.T("When file name already exists:", "Cách xử lý khi trùng tên file:"), Location = new Point(16, 114), Size = new Size(240, 18), ForeColor = Color.FromArgb(203, 213, 225) };
                 var cbDup = new ComboBox { Location = new Point(16, 136), Width = 260, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
-                cbDup.Items.AddRange(new object[] { "Tự thêm (1), (2) (mặc định)", "Ghi đè file cũ", "Bỏ qua nếu đã tồn tại" });
+                cbDup.Items.AddRange(new object[] {
+                    L.T("Auto rename (1), (2) (default)", "Tự thêm (1), (2) (mặc định)"),
+                    L.T("Overwrite existing file", "Ghi đè file cũ"),
+                    L.T("Skip if already exists", "Bỏ qua nếu đã tồn tại")
+                });
                 cbDup.SelectedIndex = cfg.DuplicatePolicy == "overwrite" ? 1 : (cfg.DuplicatePolicy == "skip" ? 2 : 0);
 
-                var chkResume = new CheckBox { Text = "Giữ file tạm (.part) để Resume khi rớt mạng ngoài ý muốn", Checked = cfg.KeepPartForResume, Location = new Point(16, 178), Size = new Size(416, 22), ForeColor = Color.FromArgb(226, 232, 240) };
-                var lExp = new Label { Text = "Tự xóa file .part quá hạn sau:", Location = new Point(36, 208), Size = new Size(176, 20), ForeColor = Color.FromArgb(203, 213, 225) };
+                var chkResume = new CheckBox { Text = L.T("Keep temporary (.part) files to resume after disconnects", "Giữ file tạm (.part) để Resume khi rớt mạng ngoài ý muốn"), Checked = cfg.KeepPartForResume, Location = new Point(16, 178), Size = new Size(416, 22), ForeColor = Color.FromArgb(226, 232, 240) };
+                var lExp = new Label { Text = L.T("Auto-delete expired .part after:", "Tự xóa file .part quá hạn sau:"), Location = new Point(36, 208), Size = new Size(176, 20), ForeColor = Color.FromArgb(203, 213, 225) };
                 var numExp = new NumericUpDown { Location = new Point(214, 205), Width = 64, Minimum = 1, Maximum = 168, Value = Math.Max(1, Math.Min(168, cfg.PartExpireHours)), BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
-                var lExpUnit = new Label { Text = "giờ", Location = new Point(284, 208), Size = new Size(34, 20), ForeColor = Color.FromArgb(203, 213, 225) };
-                var cleanBtn = new Button { Text = "Dọn .part ngay", Location = new Point(322, 204), Width = 106, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, Font = new Font("Segoe UI", 8.2f, FontStyle.Bold) };
+                var lExpUnit = new Label { Text = L.T("hrs", "giờ"), Location = new Point(284, 208), Size = new Size(34, 20), ForeColor = Color.FromArgb(203, 213, 225) };
+                var cleanBtn = new Button { Text = L.T("Clean .part now", "Dọn .part ngay"), Location = new Point(322, 204), Width = 106, Height = 26, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, Font = new Font("Segoe UI", 8.2f, FontStyle.Bold) };
                 cleanBtn.FlatAppearance.BorderSize = 0;
                 cleanBtn.Click += (s, e) => {
                     int removed = Net.CleanupExpiredParts(tbDir.Text, 0);
-                    MessageBox.Show(dlg, removed > 0 ? ("Đã dọn sạch " + removed + " file tạm (.part).") : "Không có file tạm (.part) nào cần dọn.", "Dọn file tạm", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(dlg,
+                        removed > 0
+                            ? L.T("Cleaned " + removed + " temporary (.part) file(s).", "Đã dọn sạch " + removed + " file tạm (.part).")
+                            : L.T("No temporary (.part) files to clean.", "Không có file tạm (.part) nào cần dọn."),
+                        L.T("Clean temp files", "Dọn file tạm"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 };
 
-                var chkConfirmLarge = new CheckBox { Text = "Hỏi xác nhận trước khi nhận file lớn hơn:", Checked = cfg.ConfirmLargeFiles, Location = new Point(16, 248), Size = new Size(268, 22), ForeColor = Color.FromArgb(226, 232, 240) };
+                var chkConfirmLarge = new CheckBox { Text = L.T("Ask confirmation for files larger than:", "Hỏi xác nhận trước khi nhận file lớn hơn:"), Checked = cfg.ConfirmLargeFiles, Location = new Point(16, 248), Size = new Size(268, 22), ForeColor = Color.FromArgb(226, 232, 240) };
                 var numLarge = new NumericUpDown { Location = new Point(288, 246), Width = 86, Minimum = 10, Maximum = 102400, Increment = 128, Value = Math.Max(10, Math.Min(102400, cfg.LargeFileThresholdMB)), BackColor = Color.FromArgb(15, 23, 42), ForeColor = Color.White };
                 var lMb = new Label { Text = "MB", Location = new Point(380, 249), Size = new Size(36, 20), ForeColor = Color.FromArgb(203, 213, 225) };
 
-                var lEncNote = new Label { Text = "🔒 Mọi kết nối truyền file đều được mã hóa đầu-cuối (ECDH P-256 + AES-256).", Location = new Point(16, 288), Size = new Size(416, 22), ForeColor = Color.FromArgb(52, 211, 153), Font = new Font("Segoe UI", 8.3f) };
+                var lEncNote = new Label { Text = L.T("🔒 All transfers are end-to-end encrypted (ECDH P-256 + AES-256).", "🔒 Mọi kết nối truyền file đều được mã hóa đầu-cuối (ECDH P-256 + AES-256)."), Location = new Point(16, 288), Size = new Size(416, 22), ForeColor = Color.FromArgb(52, 211, 153), Font = new Font("Segoe UI", 8.3f) };
 
                 tabTransfer.Controls.AddRange(new Control[] { lDir, tbDir, browseBtn, openBtn, chkSub, lDup, cbDup, chkResume, lExp, numExp, lExpUnit, cleanBtn, chkConfirmLarge, numLarge, lMb, lEncNote });
 
                 tabs.TabPages.Add(tabGeneral);
                 tabs.TabPages.Add(tabTransfer);
 
-                var saveBtn = new Button { Text = "Lưu cài đặt", Location = new Point(272, 374), Width = 112, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, Font = new Font("Segoe UI", 9.2f, FontStyle.Bold) };
-                var cancelBtn = new Button { Text = "Hủy", Location = new Point(392, 374), Width = 76, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(71, 85, 105), ForeColor = Color.White };
+                var saveBtn = new Button { Text = L.T("Save Settings", "Lưu cài đặt"), Location = new Point(272, 416), Width = 112, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, Font = new Font("Segoe UI", 9.2f, FontStyle.Bold) };
+                var cancelBtn = new Button { Text = L.T("Cancel", "Hủy"), Location = new Point(392, 416), Width = 76, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(71, 85, 105), ForeColor = Color.White };
                 saveBtn.FlatAppearance.BorderSize = 0; cancelBtn.FlatAppearance.BorderSize = 0;
 
                 saveBtn.Click += (s, e) => {
                     string newName = (tbName.Text ?? "").Trim();
                     string newDir = (tbDir.Text ?? "").Trim();
-                    if (string.IsNullOrEmpty(newName)) { MessageBox.Show(dlg, "Tên máy không được để trống.", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-                    if (string.IsNullOrEmpty(newDir)) { MessageBox.Show(dlg, "Thư mục nhận không được để trống.", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    if (string.IsNullOrEmpty(newName)) { MessageBox.Show(dlg, L.T("Device name cannot be empty.", "Tên máy không được để trống."), L.T("Error", "Lỗi"), MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    if (string.IsNullOrEmpty(newDir)) { MessageBox.Show(dlg, L.T("Receive folder cannot be empty.", "Thư mục nhận không được để trống."), L.T("Error", "Lỗi"), MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
                     try { Directory.CreateDirectory(newDir); }
-                    catch (Exception ex) { MessageBox.Show(dlg, "Không tạo được thư mục nhận:\n" + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+                    catch (Exception ex) { MessageBox.Show(dlg, L.T("Could not create receive folder:\n", "Không tạo được thư mục nhận:\n") + ex.Message, L.T("Error", "Lỗi"), MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
 
+                    cfg.Language = cbLang.SelectedIndex == 1 ? "vi" : "en";
                     cfg.Name = newName;
                     cfg.ReceiveDir = newDir;
                     cfg.IdleOpacity = tbOpacity.Value;
@@ -3934,8 +4003,8 @@ namespace DropIsland
                     saved = true;
                     cfg.Save();
                     tray.Text = "DropIsland - " + cfg.Name;
-                    RenderFrame();
-                    Log("luu cai dat: name=" + cfg.Name + " style=" + cfg.Style + " scale=" + cfg.Scale + " opacity=" + cfg.IdleOpacity + " hotkey=" + cfg.HotkeyCombo + " dup=" + cfg.DuplicatePolicy + " resume=" + cfg.KeepPartForResume);
+                    ApplyLanguage();
+                    Log("luu cai dat: lang=" + cfg.Language + " name=" + cfg.Name + " style=" + cfg.Style + " scale=" + cfg.Scale + " opacity=" + cfg.IdleOpacity + " hotkey=" + cfg.HotkeyCombo + " dup=" + cfg.DuplicatePolicy + " resume=" + cfg.KeepPartForResume);
                     dlg.Close();
                 };
 
@@ -4301,14 +4370,14 @@ namespace DropIsland
                 string sp = FormatSpeed(transferSpeedBps);
                 string eta = FormatEta(transferEtaSec);
                 int qCnt = QueuedSendCount();
-                string info = (transferDir == "send" ? "Gửi " : "Nhận ") + transferIndex + "/" + transferTotal;
+                string info = (transferDir == "send" ? L.T("Sending ", "Gửi ") : L.T("Receiving ", "Nhận ")) + transferIndex + "/" + transferTotal;
                 if (sp.Length > 0) info += " · " + sp;
                 if (eta.Length > 0) info += " · " + eta;
-                if (qCnt > 0) info += " (chờ " + qCnt + ")";
+                if (qCnt > 0) info += L.T(" (" + qCnt + " queued)", " (chờ " + qCnt + ")");
                 if (baseSize < 96 || hovered)
                 {
                     if (statusPill == null) statusPill = new StatusPillForm();
-                    statusPill.ShowStatus(info + (hovered ? " · Nhấn xem" : ""), ConnState.Online, centerPt, baseSize, TopMost, true);
+                    statusPill.ShowStatus(info + (hovered ? L.T(" · Click to view", " · Nhấn xem") : ""), ConnState.Online, centerPt, baseSize, TopMost, true);
                     return;
                 }
             }
@@ -4319,8 +4388,7 @@ namespace DropIsland
                 if (statusPill != null && statusPill.Visible) statusPill.Hide();
                 return;
             }
-            // DUNG nguyen van chu anh chot, KHONG them ten may
-            string msg = connState == ConnState.Offline ? "Không có kết nối" : "Kết nối không ổn định";
+            string msg = connState == ConnState.Offline ? L.T("No connection", "Không có kết nối") : L.T("Unstable connection", "Kết nối không ổn định");
             if (statusPill == null) statusPill = new StatusPillForm();
             statusPill.ShowStatus(msg, connState, centerPt, baseSize, TopMost, false);
             UpdateRoutePill();
@@ -4467,7 +4535,7 @@ namespace DropIsland
                 if (hasOverflow && i == count - 1)
                 {
                     int rem = all.Count - MAX_DIRECT_PEERS_WHEN_OVERFLOW;
-                    satForms[i].ShowAt(centers[i], centerPt, "__overflow__", "+" + rem + " máy", -1, ConnState.Online, true, TopMost, -1.0);
+                    satForms[i].ShowAt(centers[i], centerPt, "__overflow__", "+" + rem + L.T(" more", " máy"), -1, ConnState.Online, true, TopMost, -1.0);
                     var ab = satForms[i].ActualBounds;
                     logSb.Append(" [+" + rem + " @" + ab.X + "," + ab.Y + "," + ab.Width + "x" + ab.Height + "]");
                 }
@@ -4553,7 +4621,7 @@ namespace DropIsland
                 var st = ConnStateOf(peer);
                 int pIdx = PlanetRenderer.PlanetIndexForId(peer.Id);
                 string dot = st == ConnState.Online ? "● " : (st == ConnState.Unstable ? "◐ " : "○ ");
-                string suffix = st == ConnState.Offline ? " (mất kết nối)" : (st == ConnState.Unstable ? " (chập chờn)" : "");
+                string suffix = st == ConnState.Offline ? L.T(" (offline)", " (mất kết nối)") : (st == ConnState.Unstable ? L.T(" (unstable)", " (chập chờn)") : "");
                 var btn = new Button
                 {
                     Text = dot + DisplayNameOf(peer) + suffix, Location = new Point(5, y), Size = new Size(274, 38),
@@ -5133,7 +5201,7 @@ namespace DropIsland
                 if (showThirdLine)
                 {
                     g.DrawString(Math.Max(0, Math.Min(100, transferPct)) + "%", pctFont, white, new RectangleF(cx - scrimR, cy - 18f * scale, scrimR * 2f, 18f * scale), fmt);
-                    g.DrawString((transferDir == "send" ? "gửi " : "nhận ") + transferIndex + "/" + transferTotal, subFont, subBr, new RectangleF(cx - scrimR, cy - 1f * scale, scrimR * 2f, 13f * scale), fmt);
+                    g.DrawString((transferDir == "send" ? L.T("send ", "gửi ") : L.T("recv ", "nhận ")) + transferIndex + "/" + transferTotal, subFont, subBr, new RectangleF(cx - scrimR, cy - 1f * scale, scrimR * 2f, 13f * scale), fmt);
                     string sp = FormatSpeed(transferSpeedBps);
                     string eta = FormatEta(transferEtaSec);
                     string line3 = sp + (sp.Length > 0 && eta.Length > 0 ? " · " : "") + eta;
@@ -5143,7 +5211,7 @@ namespace DropIsland
                 else
                 {
                     g.DrawString(Math.Max(0, Math.Min(100, transferPct)) + "%", pctFont, white, new RectangleF(cx - scrimR, cy - 15f * scale, scrimR * 2f, 20f * scale), fmt);
-                    g.DrawString((transferDir == "send" ? "gửi " : "nhận ") + transferIndex + "/" + transferTotal, subFont, subBr, new RectangleF(cx - scrimR, cy + 4f * scale, scrimR * 2f, 15f * scale), fmt);
+                    g.DrawString((transferDir == "send" ? L.T("send ", "gửi ") : L.T("recv ", "nhận ")) + transferIndex + "/" + transferTotal, subFont, subBr, new RectangleF(cx - scrimR, cy + 4f * scale, scrimR * 2f, 15f * scale), fmt);
                 }
             }
         }
@@ -5268,7 +5336,7 @@ namespace DropIsland
             if (all.Count == 1) { StartSendFlow(all[0], paths); return; }
             // Tu 3 may tro len: khong co may mac dinh, nhac chon ve tinh
             Log("tha vao dao chinh khi co nhieu may (" + all.Count + ") -> bo qua, can chon ve tinh");
-            hintPillText = "Chọn vệ tinh máy đích";
+            hintPillText = L.T("Drop on a target satellite", "Chọn vệ tinh máy đích");
             hintPillLeftSec = 2.4;
             UpdateStatusPill();
             RenderFrame();
@@ -5285,10 +5353,12 @@ namespace DropIsland
                 bool singleFolder = paths.Length == 1 && Directory.Exists(paths[0].TrimEnd('\\', '/'));
                 foreach (var p in paths) names.Add(Path.GetFileName(p.TrimEnd('\\', '/')));
                 string summary = FormatSummary(names);
-                string title = singleFolder ? ("Không gửi được thư mục: " + names[0]) : ("Không gửi được: " + summary);
+                string title = singleFolder
+                    ? L.T("Could not send folder: " + names[0], "Không gửi được thư mục: " + names[0])
+                    : L.T("Could not send: " + summary, "Không gửi được: " + summary);
                 string reason = peer == null
-                    ? "Chưa tìm thấy máy đích nào đang hoạt động"
-                    : ("Không kết nối được tới " + targetName + " (máy đích ngoại tuyến)");
+                    ? L.T("No active destination device found", "Chưa tìm thấy máy đích nào đang hoạt động")
+                    : L.T("Cannot connect to " + targetName + " (device is offline)", "Không kết nối được tới " + targetName + " (máy đích ngoại tuyến)");
                 bounceFailActive = true; bounceFailElapsedSec = 0; overlayMode = OverlayMode.Idle;
                 renderTimer.Interval = ACTIVE_TICK_MS;
                 Log("gui bi chan (offline): " + summary + " -> " + (peer == null ? "(none)" : targetName));
@@ -5499,7 +5569,7 @@ namespace DropIsland
 
             if (wasBusy)
             {
-                hintPillText = "Đã thêm vào hàng đợi (" + queuedCount + ")";
+                hintPillText = L.T("Added to queue (" + queuedCount + ")", "Đã thêm vào hàng đợi (" + queuedCount + ")");
                 hintPillLeftSec = 2.0;
                 try { BeginInvoke((Action)(() => UpdateStatusPill())); } catch { }
             }
@@ -5556,7 +5626,7 @@ namespace DropIsland
 
             if (peerKey == null)
             {
-                string reason = "Máy đích chưa ghép đôi mã hóa — hãy ghép đôi bằng mã 6 số trước";
+                string reason = L.T("Device is not paired with encryption — pair with a 6-digit code first", "Máy đích chưa ghép đôi mã hóa — hãy ghép đôi bằng mã 6 số trước");
                 for (int i = 0; i < job.Items.Count; i++)
                 {
                     job.Items[i].Status = ItemStatus.Failed;
@@ -5568,7 +5638,7 @@ namespace DropIsland
                 MarkTransferUiDirty();
                 FlashOverlayResult(false);
                 PlayNotifSound(true);
-                AddNotification("error", "Không gửi được tới " + targetName, reason, "", targetName);
+                AddNotification("error", L.T("Could not send to " + targetName, "Không gửi được tới " + targetName), reason, "", targetName);
                 return;
             }
 
@@ -5609,7 +5679,7 @@ namespace DropIsland
                     if (job.CancelRequested || item.CancelRequested)
                     {
                         item.Status = ItemStatus.Cancelled;
-                        item.ErrorReason = "Đã hủy";
+                        item.ErrorReason = L.T("Cancelled", "Đã hủy");
                         cancelled++;
                         if (!item.IsDir && !string.IsNullOrEmpty(item.SourcePath)) retryPaths.Add(item.SourcePath);
                         MarkTransferUiDirty();
@@ -5670,13 +5740,13 @@ namespace DropIsland
                         ok++;
                         if (ack == "SKIPPED")
                         {
-                            item.ErrorReason = "Đã bỏ qua (trùng tên)";
-                            okList.Add("[Bỏ qua] " + item.DisplayName);
+                            item.ErrorReason = L.T("Skipped (already exists)", "Đã bỏ qua (trùng tên)");
+                            okList.Add(L.T("[Skipped] ", "[Bỏ qua] ") + item.DisplayName);
                             Log("bo qua (trung ten): " + item.DisplayName + " -> " + targetName);
                         }
                         else
                         {
-                            okList.Add((item.IsDir ? "[Thư mục] " : "") + item.DisplayName);
+                            okList.Add((item.IsDir ? L.T("[Folder] ", "[Thư mục] ") : "") + item.DisplayName);
                             Log("gui xong muc: " + item.DisplayName + " -> " + targetName + " (" + host + ":" + port + ") " + idx + "/" + job.Items.Count + " [ENC]" + (item.IsDir ? " DIR" : " sha256=" + ack));
                         }
                         MarkTransferUiDirty();
@@ -5688,7 +5758,7 @@ namespace DropIsland
                         if (wasCancel)
                         {
                             item.Status = ItemStatus.Cancelled;
-                            item.ErrorReason = "Đã hủy";
+                            item.ErrorReason = L.T("Cancelled", "Đã hủy");
                             cancelled++;
                             if (!item.IsDir && !string.IsNullOrEmpty(item.SourcePath)) retryPaths.Add(item.SourcePath);
                             Log("huy muc gui: " + item.DisplayName);
@@ -5697,15 +5767,15 @@ namespace DropIsland
                         {
                             fail++;
                             string reason;
-                            if (ex is TimeoutException) reason = "Hết thời gian chờ phản hồi từ " + targetName;
-                            else if (ex is SocketException) reason = "Không kết nối được tới " + targetName + " (" + ((SocketException)ex).SocketErrorCode + ")";
-                            else if (ex is CryptographicException) reason = "Lỗi xác thực/mã hóa: " + ex.Message;
-                            else if (ex is IOException && ex.Message.Contains("not_paired")) reason = "Máy đích chưa ghép đôi hoặc đã thu hồi";
-                            else if (ex is IOException && ex.Message.Contains("encryption_required")) reason = "Máy đích yêu cầu ghép đôi mã hóa";
-                            else if (ex is IOException && ex.Message.Contains("rejected_by_user")) reason = "Người nhận đã từ chối nhận file lớn";
-                            else if (ex is IOException && ex.Message.Contains("invalid_path")) reason = "Máy đích từ chối đường dẫn không hợp lệ";
-                            else if (ex is IOException && ex.Message.Contains("SHA256")) reason = "Kiểm tra toàn vẹn SHA256 không khớp";
-                            else if (ex is UnauthorizedAccessException) reason = "Không có quyền đọc file";
+                            if (ex is TimeoutException) reason = L.T("Timed out waiting for response from " + targetName, "Hết thời gian chờ phản hồi từ " + targetName);
+                            else if (ex is SocketException) reason = L.T("Cannot connect to " + targetName + " (" + ((SocketException)ex).SocketErrorCode + ")", "Không kết nối được tới " + targetName + " (" + ((SocketException)ex).SocketErrorCode + ")");
+                            else if (ex is CryptographicException) reason = L.T("Auth/encryption error: ", "Lỗi xác thực/mã hóa: ") + ex.Message;
+                            else if (ex is IOException && ex.Message.Contains("not_paired")) reason = L.T("Device is not paired or pairing was revoked", "Máy đích chưa ghép đôi hoặc đã thu hồi");
+                            else if (ex is IOException && ex.Message.Contains("encryption_required")) reason = L.T("Device requires encrypted pairing", "Máy đích yêu cầu ghép đôi mã hóa");
+                            else if (ex is IOException && ex.Message.Contains("rejected_by_user")) reason = L.T("Receiver declined the large file", "Người nhận đã từ chối nhận file lớn");
+                            else if (ex is IOException && ex.Message.Contains("invalid_path")) reason = L.T("Receiver rejected invalid path", "Máy đích từ chối đường dẫn không hợp lệ");
+                            else if (ex is IOException && ex.Message.Contains("SHA256")) reason = L.T("SHA256 integrity check failed", "Kiểm tra toàn vẹn SHA256 không khớp");
+                            else if (ex is UnauthorizedAccessException) reason = L.T("Permission denied reading file", "Không có quyền đọc file");
                             else reason = ex.Message;
                             item.Status = ItemStatus.Failed;
                             item.ErrorReason = reason;
@@ -5762,18 +5832,19 @@ namespace DropIsland
                 string detail;
                 if (fileCount == 0 && emptyDirCount > 0 && topNames.Count == 1)
                 {
-                    title = "Đã gửi thư mục: " + topNames[0];
-                    detail = "Sang " + targetName + " · " + emptyDirCount + " thư mục rỗng" + encTag;
+                    title = L.T("Sent folder: " + topNames[0], "Đã gửi thư mục: " + topNames[0]);
+                    detail = L.T("To " + targetName + " · " + emptyDirCount + " empty folder(s)", "Sang " + targetName + " · " + emptyDirCount + " thư mục rỗng") + encTag;
                 }
                 else if (fileCount == 1 && emptyDirCount == 0 && topNames.Count == 1 && !Directory.Exists(job.OriginalPaths.Length > 0 ? job.OriginalPaths[0] : ""))
                 {
-                    title = "Đã gửi: " + topNames[0];
-                    detail = "Sang " + targetName + " · " + FormatBytes(job.TotalBytes) + encTag;
+                    title = L.T("Sent: " + topNames[0], "Đã gửi: " + topNames[0]);
+                    detail = L.T("To " + targetName, "Sang " + targetName) + " · " + FormatBytes(job.TotalBytes) + encTag;
                 }
                 else
                 {
-                    title = "Đã gửi: " + FormatSummary(topNames);
-                    detail = "Sang " + targetName + " · " + fileCount + " file" + (emptyDirCount > 0 ? ", " + emptyDirCount + " thư mục rỗng" : "") + " · " + FormatBytes(job.TotalBytes) + encTag;
+                    title = L.T("Sent: " + FormatSummary(topNames), "Đã gửi: " + FormatSummary(topNames));
+                    detail = L.T("To " + targetName + " · " + fileCount + " file(s)" + (emptyDirCount > 0 ? ", " + emptyDirCount + " empty folder(s)" : ""),
+                                 "Sang " + targetName + " · " + fileCount + " file" + (emptyDirCount > 0 ? ", " + emptyDirCount + " thư mục rỗng" : "")) + " · " + FormatBytes(job.TotalBytes) + encTag;
                 }
                 string extra = okList.Count > 1 ? string.Join("\n", okList.ToArray()) : "";
                 AddNotification("send", title, detail, "", targetName, extra);
@@ -5781,10 +5852,10 @@ namespace DropIsland
             else
             {
                 string title = (cancelled > 0 && fail == 0)
-                    ? ("Đã hủy gửi: " + FormatSummary(topNames))
-                    : ("Không gửi được: " + FormatSummary(topNames));
-                string detail = (ok > 0 ? ("Đã gửi " + ok + "/" + job.Items.Count + " · ") : "") +
-                    (cancelled > 0 && fail == 0 ? ("Đã hủy " + cancelled + " mục") : firstReason);
+                    ? L.T("Cancelled send: " + FormatSummary(topNames), "Đã hủy gửi: " + FormatSummary(topNames))
+                    : L.T("Could not send: " + FormatSummary(topNames), "Không gửi được: " + FormatSummary(topNames));
+                string detail = (ok > 0 ? L.T("Sent " + ok + "/" + job.Items.Count + " · ", "Đã gửi " + ok + "/" + job.Items.Count + " · ") : "") +
+                    (cancelled > 0 && fail == 0 ? L.T("Cancelled " + cancelled + " item(s)", "Đã hủy " + cancelled + " mục") : firstReason);
                 var allLines = new List<string>(failList);
                 foreach (var o in okList) allLines.Add("✓ " + o);
                 AddNotification("error", title, detail, "", targetName, allLines.Count > 1 ? string.Join("\n", allLines.ToArray()) : "", job.PeerId, retryJoined);
@@ -5800,7 +5871,7 @@ namespace DropIsland
                 for (int i = 0; i < job.Items.Count; i++)
                 {
                     var it = job.Items[i];
-                    if (it.Status == ItemStatus.Queued) { it.CancelRequested = true; it.Status = ItemStatus.Cancelled; it.ErrorReason = "Đã hủy"; }
+                    if (it.Status == ItemStatus.Queued) { it.CancelRequested = true; it.Status = ItemStatus.Cancelled; it.ErrorReason = L.T("Cancelled", "Đã hủy"); }
                     else if (it.Status == ItemStatus.Active) { it.CancelRequested = true; }
                 }
                 if (job.Status == ItemStatus.Queued) { job.Status = ItemStatus.Cancelled; job.FinishedAt = DateTime.Now; }
@@ -5818,7 +5889,7 @@ namespace DropIsland
             if (item.Status == ItemStatus.Queued)
             {
                 item.Status = ItemStatus.Cancelled;
-                item.ErrorReason = "Đã hủy";
+                item.ErrorReason = L.T("Cancelled", "Đã hủy");
                 MarkTransferUiDirty();
                 return;
             }
@@ -5849,7 +5920,7 @@ namespace DropIsland
             lock (peerLock) peersById.TryGetValue(job.PeerId, out peer);
             if (peer == null)
             {
-                MessageBox.Show("Không tìm thấy máy đích '" + job.PeerName + "' trong danh sách đã ghép đôi.", "Không thể gửi lại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("Device '" + job.PeerName + "' was not found in paired devices.", "Không tìm thấy máy đích '" + job.PeerName + "' trong danh sách đã ghép đôi."), L.T("Cannot retry", "Không thể gửi lại"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (item.Entry != null && (item.Entry.IsDir ? Directory.Exists(item.Entry.FullPath) : File.Exists(item.Entry.FullPath)))
@@ -5863,7 +5934,7 @@ namespace DropIsland
             }
             else
             {
-                MessageBox.Show("File gốc không còn tồn tại:\n" + item.SourcePath, "Không thể gửi lại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("Source file no longer exists:\n", "File gốc không còn tồn tại:\n") + item.SourcePath, L.T("Cannot retry", "Không thể gửi lại"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -5874,7 +5945,7 @@ namespace DropIsland
             lock (peerLock) peersById.TryGetValue(job.PeerId, out peer);
             if (peer == null)
             {
-                MessageBox.Show("Không tìm thấy máy đích '" + job.PeerName + "' trong danh sách đã ghép đôi.", "Không thể gửi lại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("Device '" + job.PeerName + "' was not found in paired devices.", "Không tìm thấy máy đích '" + job.PeerName + "' trong danh sách đã ghép đôi."), L.T("Cannot retry", "Không thể gửi lại"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             var entries = new List<TransferEntry>();
@@ -5915,7 +5986,7 @@ namespace DropIsland
             }
             if (peer == null)
             {
-                MessageBox.Show("Không tìm thấy máy đích '" + item.Peer + "'.", "Không thể gửi lại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("Device '" + item.Peer + "' was not found.", "Không tìm thấy máy đích '" + item.Peer + "'."), L.T("Cannot retry", "Không thể gửi lại"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             var raw = item.RetryPaths.Split(new char[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
@@ -5924,7 +5995,7 @@ namespace DropIsland
                 if (File.Exists(raw[i]) || Directory.Exists(raw[i])) existing.Add(raw[i]);
             if (existing.Count == 0)
             {
-                MessageBox.Show("Các file gốc không còn tồn tại trên máy.", "Không thể gửi lại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("The source files no longer exist on this PC.", "Các file gốc không còn tồn tại trên máy."), L.T("Cannot retry", "Không thể gửi lại"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             EnqueueSendJob(peer, existing.ToArray(), null);
@@ -5968,15 +6039,15 @@ namespace DropIsland
 
         static string StatusTextOf(TransferItemState it)
         {
-            if (it.Status == ItemStatus.Queued) return "Đang chờ...";
+            if (it.Status == ItemStatus.Queued) return L.T("Queued...", "Đang chờ...");
             if (it.Status == ItemStatus.Active)
             {
                 int pct = it.TotalBytes > 0 ? (int)Math.Round(it.BytesDone * 100.0 / it.TotalBytes) : 0;
                 return FormatBytes(it.BytesDone) + " / " + FormatBytes(it.TotalBytes) + " (" + Math.Min(100, Math.Max(0, pct)) + "%)";
             }
-            if (it.Status == ItemStatus.Done) return it.IsDir ? "Đã tạo thư mục" : ("Hoàn tất · " + FormatBytes(it.TotalBytes));
-            if (it.Status == ItemStatus.Cancelled) return "Đã hủy";
-            return string.IsNullOrEmpty(it.ErrorReason) ? "Lỗi" : ("Lỗi: " + it.ErrorReason);
+            if (it.Status == ItemStatus.Done) return it.IsDir ? L.T("Folder created", "Đã tạo thư mục") : (L.T("Completed · ", "Hoàn tất · ") + FormatBytes(it.TotalBytes));
+            if (it.Status == ItemStatus.Cancelled) return L.T("Cancelled", "Đã hủy");
+            return string.IsNullOrEmpty(it.ErrorReason) ? L.T("Error", "Lỗi") : (L.T("Error: ", "Lỗi: ") + it.ErrorReason);
         }
 
         static string JobSummaryText(TransferJob j)
@@ -5984,16 +6055,16 @@ namespace DropIsland
             int done = 0;
             for (int i = 0; i < j.Items.Count; i++) if (j.Items[i].Status == ItemStatus.Done) done++;
             int pct = j.TotalBytes > 0 ? (int)Math.Round(j.BytesDone * 100.0 / j.TotalBytes) : (j.Status == ItemStatus.Done ? 100 : 0);
-            if (j.Status == ItemStatus.Queued) return "Đang chờ · " + j.Items.Count + " mục";
+            if (j.Status == ItemStatus.Queued) return L.T("Queued · " + j.Items.Count + " item(s)", "Đang chờ · " + j.Items.Count + " mục");
             if (j.Status == ItemStatus.Active)
             {
                 string sp = FormatSpeed(j.SpeedBytesPerSec);
                 string eta = FormatEta(j.EtaSeconds);
                 return pct + "% · " + done + "/" + j.Items.Count + (sp.Length > 0 ? (" · " + sp) : "") + (eta.Length > 0 ? (" · ETA " + eta) : "");
             }
-            if (j.Status == ItemStatus.Done) return "Hoàn tất · " + done + "/" + j.Items.Count + " · " + FormatBytes(j.TotalBytes);
-            if (j.Status == ItemStatus.Cancelled) return "Đã hủy · " + done + "/" + j.Items.Count;
-            return "Có lỗi · " + done + "/" + j.Items.Count;
+            if (j.Status == ItemStatus.Done) return L.T("Completed · ", "Hoàn tất · ") + done + "/" + j.Items.Count + " · " + FormatBytes(j.TotalBytes);
+            if (j.Status == ItemStatus.Cancelled) return L.T("Cancelled · ", "Đã hủy · ") + done + "/" + j.Items.Count;
+            return L.T("Failed · ", "Có lỗi · ") + done + "/" + j.Items.Count;
         }
 
         void RefreshTransferPanelValues()
@@ -6008,7 +6079,7 @@ namespace DropIsland
                     if (snap[i].Status == ItemStatus.Active) { act++; totSp += snap[i].SpeedBytesPerSec; }
                     else if (snap[i].Status == ItemStatus.Queued) act++;
                 }
-                transferHeaderStatsLbl.Text = act > 0 ? ("(" + act + " lô" + (totSp > 1 ? " · " + FormatSpeed(totSp) : "") + ")") : "";
+                transferHeaderStatsLbl.Text = act > 0 ? ("(" + act + L.T(" job(s)", " lô") + (totSp > 1 ? " · " + FormatSpeed(totSp) : "") + ")") : "";
             }
             for (int i = 0; i < snap.Count; i++)
             {
@@ -6057,15 +6128,15 @@ namespace DropIsland
                 if (snap[i].Status == ItemStatus.Active || snap[i].Status == ItemStatus.Queued) { anyActive = true; break; }
 
             var header = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(15, 23, 42) };
-            var hLabel = new Label { Text = "Truyền tải", ForeColor = Color.White, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Location = new Point(12, 9), AutoSize = true };
+            var hLabel = new Label { Text = L.T("Transfers", "Truyền tải"), ForeColor = Color.White, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Location = new Point(12, 9), AutoSize = true };
             transferHeaderStatsLbl = new Label { Text = "", ForeColor = Color.FromArgb(125, 211, 252), Font = new Font("Segoe UI", 8.8f), Location = new Point(92, 12), AutoSize = true };
 
             int rx = pw - 34;
             var closeBtn = new Button { Text = "×", Width = 28, Height = 26, Location = new Point(rx, 7), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 11.5f, FontStyle.Bold), Cursor = Cursors.Hand };
             closeBtn.FlatAppearance.BorderSize = 0;
             closeBtn.Click += (s, e) => { transferPanel.Hide(); if (transferUiTimer != null) transferUiTimer.Stop(); };
-            rx -= 82;
-            var notifBtn = new Button { Text = "Thông báo", Width = 78, Height = 26, Location = new Point(rx, 7), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+            rx -= 94;
+            var notifBtn = new Button { Text = L.T("Notifications", "Thông báo"), Width = 90, Height = 26, Location = new Point(rx, 7), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
             notifBtn.FlatAppearance.BorderSize = 0;
             notifBtn.Click += (s, e) => { transferPanel.Hide(); if (transferUiTimer != null) transferUiTimer.Stop(); ToggleNotifPanel(); };
             header.Controls.AddRange(new Control[] { hLabel, transferHeaderStatsLbl, notifBtn, closeBtn });
@@ -6073,7 +6144,7 @@ namespace DropIsland
             if (anyActive)
             {
                 rx -= 84;
-                var cancelAllBtn = new Button { Text = "Hủy tất cả", Width = 80, Height = 26, Location = new Point(rx, 7), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(185, 28, 28), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+                var cancelAllBtn = new Button { Text = L.T("Cancel All", "Hủy tất cả"), Width = 80, Height = 26, Location = new Point(rx, 7), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(185, 28, 28), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
                 cancelAllBtn.FlatAppearance.BorderSize = 0;
                 cancelAllBtn.Click += (s, e) => CancelAllTransfers();
                 header.Controls.Add(cancelAllBtn);
@@ -6087,7 +6158,7 @@ namespace DropIsland
             int y = 4;
             if (snap.Count == 0)
             {
-                list.Controls.Add(new Label { Text = "Hiện không có file nào đang gửi hoặc nhận.", ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 9.5f), Location = new Point(12, 14), AutoSize = true });
+                list.Controls.Add(new Label { Text = L.T("No active file transfers right now.", "Hiện không có file nào đang gửi hoặc nhận."), ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 9.5f), Location = new Point(12, 14), AutoSize = true });
                 y = 48;
             }
             else
@@ -6101,7 +6172,7 @@ namespace DropIsland
                 {
                     var j = snap[i];
                     var jBox = new Panel { Location = new Point(6, y), Width = rowW - 4, BackColor = Color.FromArgb(15, 23, 42) };
-                    string arrow = j.Direction == "send" ? "↑ Gửi tới " : "↓ Nhận từ ";
+                    string arrow = j.Direction == "send" ? L.T("↑ Sending to ", "↑ Gửi tới ") : L.T("↓ Receiving from ", "↓ Nhận từ ");
                     string lockTxt = j.Encrypted ? " 🔒" : "";
                     var jTitle = new Label { Text = arrow + j.PeerName + lockTxt, ForeColor = Color.White, Font = jobFont, Location = new Point(10, 6), Size = new Size(rowW - 140, 19), AutoEllipsis = true };
                     var jProg = new Label { Text = JobSummaryText(j), ForeColor = j.Status == ItemStatus.Failed ? Color.FromArgb(248, 113, 113) : (j.Status == ItemStatus.Done ? Color.FromArgb(52, 211, 153) : Color.FromArgb(125, 211, 252)), Font = subFont, Location = new Point(10, 25), Size = new Size(rowW - 140, 16), AutoEllipsis = true };
@@ -6113,7 +6184,7 @@ namespace DropIsland
                     if (j.Status == ItemStatus.Active || j.Status == ItemStatus.Queued)
                     {
                         var capJ = j;
-                        var cb = new Button { Text = "Hủy lô", Width = 58, Height = 24, Location = new Point(jrx - 58, 9), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(185, 28, 28), Font = btnFont, Cursor = Cursors.Hand };
+                        var cb = new Button { Text = L.T("Cancel", "Hủy lô"), Width = 62, Height = 24, Location = new Point(jrx - 62, 9), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(185, 28, 28), Font = btnFont, Cursor = Cursors.Hand };
                         cb.FlatAppearance.BorderSize = 0;
                         cb.Click += (s, e) => CancelJob(capJ);
                         jBox.Controls.Add(cb);
@@ -6132,7 +6203,7 @@ namespace DropIsland
                                 if (j.Items[k].Status == ItemStatus.Failed || j.Items[k].Status == ItemStatus.Cancelled) { hasRetry = true; break; }
                         if (hasRetry)
                         {
-                            var rb = new Button { Text = "Gửi lại lỗi", Width = 72, Height = 24, Location = new Point(jrx - 72, 9), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235), Font = btnFont, Cursor = Cursors.Hand };
+                            var rb = new Button { Text = L.T("Retry Failed", "Gửi lại lỗi"), Width = 80, Height = 24, Location = new Point(jrx - 80, 9), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235), Font = btnFont, Cursor = Cursors.Hand };
                             rb.FlatAppearance.BorderSize = 0;
                             rb.Click += (s, e) => RetryFailedItemsInJob(capJ);
                             jBox.Controls.Add(rb);
@@ -6160,7 +6231,7 @@ namespace DropIsland
                             itemProgBars[it.ItemId] = pb;
                             jBox.Controls.Add(pb);
 
-                            var cb = new Button { Text = "Hủy", Width = 62, Height = 22, Location = new Point(jBox.Width - 72, iy + 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(153, 27, 27), Font = btnFont, Cursor = Cursors.Hand };
+                            var cb = new Button { Text = L.T("Cancel", "Hủy"), Width = 62, Height = 22, Location = new Point(jBox.Width - 72, iy + 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(153, 27, 27), Font = btnFont, Cursor = Cursors.Hand };
                             cb.FlatAppearance.BorderSize = 0;
                             cb.Click += (s, e) => CancelItem(capJ, capIt);
                             jBox.Controls.Add(cb);
@@ -6168,7 +6239,7 @@ namespace DropIsland
                         }
                         else if (j.Direction == "send" && (it.Status == ItemStatus.Failed || it.Status == ItemStatus.Cancelled))
                         {
-                            var rb = new Button { Text = "Thử lại", Width = 62, Height = 22, Location = new Point(jBox.Width - 72, iy + 4), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235), Font = btnFont, Cursor = Cursors.Hand };
+                            var rb = new Button { Text = L.T("Retry", "Thử lại"), Width = 62, Height = 22, Location = new Point(jBox.Width - 72, iy + 4), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235), Font = btnFont, Cursor = Cursors.Hand };
                             rb.FlatAppearance.BorderSize = 0;
                             rb.Click += (s, e) => RetrySingleItem(capJ, capIt);
                             jBox.Controls.Add(rb);
@@ -6176,7 +6247,7 @@ namespace DropIsland
                         }
                         else if (j.Direction == "receive" && it.Status == ItemStatus.Done && !string.IsNullOrEmpty(it.DestPath))
                         {
-                            var ob = new Button { Text = "Mở", Width = 62, Height = 22, Location = new Point(jBox.Width - 72, iy + 4), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = btnFont, Cursor = Cursors.Hand };
+                            var ob = new Button { Text = L.T("Open", "Mở"), Width = 62, Height = 22, Location = new Point(jBox.Width - 72, iy + 4), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = btnFont, Cursor = Cursors.Hand };
                             ob.FlatAppearance.BorderSize = 0;
                             ob.Click += (s, e) => OpenReceived(capIt.DestPath);
                             jBox.Controls.Add(ob);
@@ -6186,7 +6257,7 @@ namespace DropIsland
                     }
                     if (j.Items.Count > maxItems)
                     {
-                        jBox.Controls.Add(new Label { Text = "... và " + (j.Items.Count - maxItems) + " mục khác", ForeColor = Color.FromArgb(148, 163, 184), Font = subFont, Location = new Point(12, iy), AutoSize = true });
+                        jBox.Controls.Add(new Label { Text = L.T("... and " + (j.Items.Count - maxItems) + " more item(s)", "... và " + (j.Items.Count - maxItems) + " mục khác"), ForeColor = Color.FromArgb(148, 163, 184), Font = subFont, Location = new Point(12, iy), AutoSize = true });
                         iy += 20;
                     }
                     jBox.Height = iy + 6;
@@ -6314,8 +6385,8 @@ namespace DropIsland
             int pw = notifPanel.Width;
 
             var header = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = Color.FromArgb(15, 23, 42) };
-            var hLabel = new Label { Text = "Thông báo", ForeColor = Color.White, Font = new Font("Segoe UI", 11, FontStyle.Bold), Location = new Point(12, 8), AutoSize = true };
-            var clearCloseBtn = new Button { Text = "Xóa && đóng", Width = 92, Height = 26, Location = new Point(pw - 92 - 38, 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.8f, FontStyle.Bold), Cursor = Cursors.Hand };
+            var hLabel = new Label { Text = L.T("Notifications", "Thông báo"), ForeColor = Color.White, Font = new Font("Segoe UI", 11, FontStyle.Bold), Location = new Point(12, 8), AutoSize = true };
+            var clearCloseBtn = new Button { Text = L.T("Clear && close", "Xóa && đóng"), Width = 96, Height = 26, Location = new Point(pw - 96 - 38, 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.8f, FontStyle.Bold), Cursor = Cursors.Hand };
             clearCloseBtn.FlatAppearance.BorderSize = 0;
             clearCloseBtn.Click += (s, e) => { lock (notifLock) { notifs.Clear(); unread = 0; expandedNotif = null; SaveNotifsLocked(); } Log("xoa het & dong danh sach thong bao"); notifPanel.Hide(); RenderFrame(); };
             var closeBtn = new Button { Text = "×", Width = 30, Height = 26, Location = new Point(pw - 34, 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 12, FontStyle.Bold), Cursor = Cursors.Hand };
@@ -6327,8 +6398,8 @@ namespace DropIsland
             if (totalJobsCount > 0)
             {
                 int actCount = ActiveJobCount();
-                string jTxt = actCount > 0 ? ("Đang truyền (" + actCount + ")") : ("Truyền tải (" + totalJobsCount + ")");
-                var jobsBtn = new Button { Text = jTxt, Width = 112, Height = 26, Location = new Point(pw - 92 - 38 - 118, 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = actCount > 0 ? Color.FromArgb(37, 99, 235) : Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+                string jTxt = actCount > 0 ? L.T("Transfers (" + actCount + ")", "Đang truyền (" + actCount + ")") : L.T("Transfers (" + totalJobsCount + ")", "Truyền tải (" + totalJobsCount + ")");
+                var jobsBtn = new Button { Text = jTxt, Width = 112, Height = 26, Location = new Point(pw - 96 - 38 - 118, 6), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = actCount > 0 ? Color.FromArgb(37, 99, 235) : Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
                 jobsBtn.FlatAppearance.BorderSize = 0;
                 jobsBtn.Click += (s, e) => { notifPanel.Hide(); ToggleTransferPanel(); };
                 header.Controls.Add(jobsBtn);
@@ -6342,7 +6413,7 @@ namespace DropIsland
             int y = 0;
             if (snapshot.Count == 0)
             {
-                list.Controls.Add(new Label { Text = "Chưa có thông báo", ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 10), Location = new Point(12, 14), AutoSize = true });
+                list.Controls.Add(new Label { Text = L.T("No notifications", "Chưa có thông báo"), ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 10), Location = new Point(12, 14), AutoSize = true });
                 y = 48;
             }
             var headFont = new Font("Segoe UI", 9.8f, FontStyle.Bold);
@@ -6355,7 +6426,7 @@ namespace DropIsland
                 bool isExp = hasExtra && expandedNotif == item;
                 string[] extraLines = isExp ? item.Extra.Split('\n') : new string[0];
 
-                string head = item.Kind == "receive" ? "Nhận file từ " + item.Peer : item.Title;
+                string head = item.Kind == "receive" ? L.T("Received from ", "Nhận file từ ") + item.Peer : item.Title;
                 string sub = (item.Kind == "receive" ? item.Title + "  ·  " + item.Detail : item.Detail) + (hasExtra ? (isExp ? "  ·  ▲" : "  ·  ▼") : "") + "  ·  " + item.Time.ToString("HH:mm dd/MM");
                 int headH = Math.Max(20, TextRenderer.MeasureText(head, headFont, new Size(textW, 80), TextFormatFlags.WordBreak).Height + 2);
                 int subH = Math.Max(19, TextRenderer.MeasureText(sub, subFont, new Size(textW, 180), TextFormatFlags.WordBreak).Height + 4);
@@ -6379,7 +6450,7 @@ namespace DropIsland
                 row.Controls.AddRange(new Control[] { l1, l2, del });
                 if (canRetry)
                 {
-                    var retryBtn = new Button { Text = "Gửi lại", Size = new Size(60, 24), Location = new Point(pw - 114, 12), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235), Font = new Font("Segoe UI", 8.0f, FontStyle.Bold), Cursor = Cursors.Hand };
+                    var retryBtn = new Button { Text = L.T("Retry", "Gửi lại"), Size = new Size(60, 24), Location = new Point(pw - 114, 12), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235), Font = new Font("Segoe UI", 8.0f, FontStyle.Bold), Cursor = Cursors.Hand };
                     retryBtn.FlatAppearance.BorderSize = 0;
                     retryBtn.Click += (s, e) => RetryFromNotification(item);
                     row.Controls.Add(retryBtn);
@@ -6493,7 +6564,7 @@ namespace DropIsland
                     {
                         using (var dlg = new Form
                         {
-                            Text = "Xác nhận nhận file lớn",
+                            Text = L.T("Confirm Large File", "Xác nhận nhận file lớn"),
                             Size = new Size(420, 198),
                             FormBorderStyle = FormBorderStyle.FixedDialog,
                             StartPosition = FormStartPosition.CenterScreen,
@@ -6504,16 +6575,17 @@ namespace DropIsland
                         })
                         {
                             var lbl = new Label {
-                                Text = "Máy '" + senderName + "' đang gửi file lớn:\n" + fileName + "\nDung lượng: " + FormatBytes(size) + "\n\nBạn có muốn nhận file này không?",
+                                Text = L.T("Device '" + senderName + "' is sending a large file:\n" + fileName + "\nSize: " + FormatBytes(size) + "\n\nDo you want to accept this file?",
+                                           "Máy '" + senderName + "' đang gửi file lớn:\n" + fileName + "\nDung lượng: " + FormatBytes(size) + "\n\nBạn có muốn nhận file này không?"),
                                 Location = new Point(16, 14), Size = new Size(376, 86),
                                 ForeColor = Color.FromArgb(226, 232, 240), Font = new Font("Segoe UI", 9.5f)
                             };
                             int leftSec = 60;
-                            var yesBtn = new Button { Text = "Nhận file", Location = new Point(176, 114), Width = 104, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(16, 185, 129), ForeColor = Color.White, Font = new Font("Segoe UI", 9.2f, FontStyle.Bold) };
-                            var noBtn = new Button { Text = "Từ chối (60s)", Location = new Point(288, 114), Width = 104, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(185, 28, 28), ForeColor = Color.White, Font = new Font("Segoe UI", 9.0f, FontStyle.Bold) };
+                            var yesBtn = new Button { Text = L.T("Accept", "Nhận file"), Location = new Point(176, 114), Width = 104, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(16, 185, 129), ForeColor = Color.White, Font = new Font("Segoe UI", 9.2f, FontStyle.Bold) };
+                            var noBtn = new Button { Text = L.T("Decline (60s)", "Từ chối (60s)"), Location = new Point(288, 114), Width = 104, Height = 32, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(185, 28, 28), ForeColor = Color.White, Font = new Font("Segoe UI", 9.0f, FontStyle.Bold) };
                             yesBtn.FlatAppearance.BorderSize = 0; noBtn.FlatAppearance.BorderSize = 0;
                             var tmr = new System.Windows.Forms.Timer { Interval = 1000 };
-                            tmr.Tick += (s, e) => { leftSec--; noBtn.Text = "Từ chối (" + leftSec + "s)"; if (leftSec <= 0) { tmr.Stop(); dlg.DialogResult = DialogResult.Cancel; dlg.Close(); } };
+                            tmr.Tick += (s, e) => { leftSec--; noBtn.Text = L.T("Decline (" + leftSec + "s)", "Từ chối (" + leftSec + "s)"); if (leftSec <= 0) { tmr.Stop(); dlg.DialogResult = DialogResult.Cancel; dlg.Close(); } };
                             yesBtn.Click += (s, e) => { tmr.Stop(); dlg.DialogResult = DialogResult.OK; dlg.Close(); };
                             noBtn.Click += (s, e) => { tmr.Stop(); dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
                             dlg.FormClosed += (s, e) => tmr.Stop();
@@ -6555,7 +6627,7 @@ namespace DropIsland
                             string f1 = Net.JsonGet(firstLine, "from");
                             string sl = string.IsNullOrEmpty(f1) ? remoteIp : f1;
                             Log("nhan TU CHOI ket noi khong ma hoa tu " + sl);
-                            AddNotification("error", "Từ chối nhận từ " + sl, "Yêu cầu kết nối mã hóa DropIsland v4.0", "", sl);
+                            AddNotification("error", L.T("Rejected transfer from " + sl, "Từ chối nhận từ " + sl), L.T("Requires DropIsland v4.0 encrypted connection", "Yêu cầu kết nối mã hóa DropIsland v4.0"), "", sl);
                             PlayNotifSound(true);
                             return;
                         }
@@ -6568,7 +6640,7 @@ namespace DropIsland
                             byte[] er = Encoding.UTF8.GetBytes("ERR not_paired\n");
                             ns.Write(er, 0, er.Length); ns.Flush();
                             Log("nhan TU CHOI chua ghep doi: from=" + senderLabel + " id=" + fromId);
-                            AddNotification("error", "Từ chối nhận từ " + senderLabel, "Máy chưa ghép đôi hoặc đã bị thu hồi ghép đôi", "", senderLabel);
+                            AddNotification("error", L.T("Rejected transfer from " + senderLabel, "Từ chối nhận từ " + senderLabel), L.T("Device is not paired or pairing was revoked", "Máy chưa ghép đôi hoặc đã bị thu hồi ghép đôi"), "", senderLabel);
                             PlayNotifSound(true);
                             return;
                         }
@@ -6663,7 +6735,7 @@ namespace DropIsland
                 ch.WriteFrameString(EncryptedChannel.FRAME_ACK, "ERR not_paired"); ns.Flush();
                 string senderLabel = string.IsNullOrEmpty(from) ? remoteIp : from;
                 Log("nhan TU CHOI chua ghep doi: from=" + senderLabel + " id=" + fromId + " ip=" + remoteIp);
-                AddNotification("error", "Từ chối nhận từ " + senderLabel, "Máy chưa ghép đôi hoặc đã bị thu hồi ghép đôi", "", senderLabel);
+                AddNotification("error", L.T("Rejected transfer from " + senderLabel, "Từ chối nhận từ " + senderLabel), L.T("Device is not paired or pairing was revoked", "Máy chưa ghép đôi hoặc đã bị thu hồi ghép đôi"), "", senderLabel);
                 PlayNotifSound(true);
                 return job;
             }
@@ -6718,7 +6790,7 @@ namespace DropIsland
                 if (destDir == null)
                 {
                     ch.WriteFrameString(EncryptedChannel.FRAME_ACK, "ERR invalid_path"); ns.Flush();
-                    itemState.Status = ItemStatus.Failed; itemState.ErrorReason = "Đường dẫn không hợp lệ";
+                    itemState.Status = ItemStatus.Failed; itemState.ErrorReason = L.T("Invalid path", "Đường dẫn không hợp lệ");
                     return job;
                 }
                 Directory.CreateDirectory(destDir);
@@ -6737,7 +6809,7 @@ namespace DropIsland
                             int fc = 0; batchFileCount.TryGetValue(batchId, out fc);
                             long bc = 0; batchByteCount.TryGetValue(batchId, out bc);
                             string rootDest = Path.Combine(recvBaseDir, mappedRoot);
-                            AddNotification("receive", mappedRoot + " (" + fc + " file" + (batchDirCount[batchId] > 0 ? ", " + batchDirCount[batchId] + " thư mục rỗng" : "") + ")", FormatBytes(bc) + " · 🔒", rootDest, senderDisplay);
+                            AddNotification("receive", mappedRoot + " (" + fc + L.T(" file(s)", " file") + (batchDirCount[batchId] > 0 ? L.T(", " + batchDirCount[batchId] + " empty folder(s)", ", " + batchDirCount[batchId] + " thư mục rỗng") : "") + ")", FormatBytes(bc) + " · 🔒", rootDest, senderDisplay);
                         }
                     }
                 }
@@ -6753,7 +6825,7 @@ namespace DropIsland
                 if (dest == null)
                 {
                     ch.WriteFrameString(EncryptedChannel.FRAME_RESUME, "ERR invalid_path"); ns.Flush();
-                    itemState.Status = ItemStatus.Failed; itemState.ErrorReason = "Đường dẫn không hợp lệ";
+                    itemState.Status = ItemStatus.Failed; itemState.ErrorReason = L.T("Invalid path", "Đường dẫn không hợp lệ");
                     return job;
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -6770,7 +6842,7 @@ namespace DropIsland
                 {
                     ch.WriteFrameString(EncryptedChannel.FRAME_RESUME, "ERR rejected_by_user"); ns.Flush();
                     itemState.Status = ItemStatus.Cancelled;
-                    itemState.ErrorReason = "Đã từ chối file lớn";
+                    itemState.ErrorReason = L.T("Declined large file", "Đã từ chối file lớn");
                     Log("tu choi file lon tu " + senderDisplay + ": " + itemState.DisplayName + " (" + FormatBytes(size) + ")");
                     MarkTransferUiDirty();
                     return job;
@@ -6785,7 +6857,7 @@ namespace DropIsland
                     ch.WriteFrameString(EncryptedChannel.FRAME_RESUME, "SKIP"); ns.Flush();
                     itemState.DestPath = dest;
                     itemState.Status = ItemStatus.Done;
-                    itemState.ErrorReason = "Đã bỏ qua (trùng tên)";
+                    itemState.ErrorReason = L.T("Skipped (already exists)", "Đã bỏ qua (trùng tên)");
                     Log("bo qua file trung ten: " + dest);
                     MarkTransferUiDirty();
                     return job;
@@ -6850,10 +6922,10 @@ namespace DropIsland
 
                     while (true)
                     {
-                        if (job.CancelRequested || itemState.CancelRequested) throw new OperationCanceledException("Đã hủy nhận file");
+                        if (job.CancelRequested || itemState.CancelRequested) throw new OperationCanceledException(L.T("Receive cancelled", "Đã hủy nhận file"));
                         byte ft; byte[] fp;
-                        if (!ch.ReadFrame(out ft, out fp)) throw new IOException("Kết nối đứt giữa chừng");
-                        if (ft == EncryptedChannel.FRAME_CANCEL) { senderCancelled = true; throw new OperationCanceledException("Bên gửi đã hủy"); }
+                        if (!ch.ReadFrame(out ft, out fp)) throw new IOException(L.T("Connection lost mid-transfer", "Kết nối đứt giữa chừng"));
+                        if (ft == EncryptedChannel.FRAME_CANCEL) { senderCancelled = true; throw new OperationCanceledException(L.T("Sender cancelled", "Bên gửi đã hủy")); }
                         if (ft == EncryptedChannel.FRAME_DATA)
                         {
                             shaAlg.TransformBlock(fp, 0, fp.Length, null, 0);
@@ -6881,9 +6953,9 @@ namespace DropIsland
                     sha = Net.HashToHex(shaAlg);
                 }
 
-                if (got != size) throw new IOException("Thiếu dữ liệu (" + got + "/" + size + ")");
+                if (got != size) throw new IOException(L.T("Incomplete data (", "Thiếu dữ liệu (") + got + "/" + size + ")");
                 if (!string.IsNullOrEmpty(senderSha) && !string.Equals(senderSha, sha, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("SHA256 không khớp");
+                    throw new IOException(L.T("SHA256 mismatch", "SHA256 không khớp"));
 
                 if (File.Exists(dest))
                 {
@@ -6912,7 +6984,7 @@ namespace DropIsland
                             FlashOverlayResult(true);
                             PlayNotifSound(false);
                             string rootDest = Path.Combine(recvBaseDir, mappedRoot);
-                            AddNotification("receive", mappedRoot + " (" + batchFileCount[batchId] + " file" + (dc > 0 ? ", " + dc + " thư mục rỗng" : "") + ")", FormatBytes(batchByteCount[batchId]) + " · 🔒", rootDest, senderDisplay);
+                            AddNotification("receive", mappedRoot + " (" + batchFileCount[batchId] + L.T(" file(s)", " file") + (dc > 0 ? L.T(", " + dc + " empty folder(s)", ", " + dc + " thư mục rỗng") : "") + ")", FormatBytes(batchByteCount[batchId]) + " · 🔒", rootDest, senderDisplay);
                         }
                     }
                 }
@@ -6926,14 +6998,14 @@ namespace DropIsland
             catch (OperationCanceledException)
             {
                 itemState.Status = ItemStatus.Cancelled;
-                itemState.ErrorReason = "Đã hủy";
+                itemState.ErrorReason = L.T("Cancelled", "Đã hủy");
                 MarkTransferUiDirty();
                 throw;
             }
             catch (Exception ex)
             {
                 itemState.Status = (job.CancelRequested || itemState.CancelRequested || senderCancelled) ? ItemStatus.Cancelled : ItemStatus.Failed;
-                itemState.ErrorReason = itemState.Status == ItemStatus.Cancelled ? "Đã hủy" : ex.Message;
+                itemState.ErrorReason = itemState.Status == ItemStatus.Cancelled ? L.T("Cancelled", "Đã hủy") : ex.Message;
                 MarkTransferUiDirty();
                 throw;
             }
