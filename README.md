@@ -4,7 +4,11 @@
 
 No app to open. No device to pick. No QR code to scan. Pair your PCs once with a 6-digit code, then just drag and drop, forever. Transfers are end-to-end encrypted by default, over your LAN/WiFi or Tailscale.
 
-▶️ **[Watch the 45-second demo](https://github.com/firzen35/DropIsland/releases/download/v4.0/DropIsland-demo.mp4)**
+
+
+https://github.com/user-attachments/assets/6819cb35-ebb2-42b7-b16f-ba9a909f3a1d
+
+
 
 ## Why DropIsland
 
