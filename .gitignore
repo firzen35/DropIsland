@@ -1,0 +1,19 @@
+# Build outputs
+DropIsland.exe
+*.exe
+
+# Runtime config, keys & personal logs
+config.txt
+dropisland.log
+notifications.txt
+
+# Partial transfer temp files
+*.part
+*.part.meta
+
+# Backups & IDE artifacts
+backup-*/
+*.bak*
+.vs/
+bin/
+obj/
